@@ -1,0 +1,739 @@
+import React, { useState, useEffect, useMemo } from 'react'
+import {
+  Table,
+  Button,
+  Modal,
+  Form,
+  Input,
+  InputNumber,
+  Select,
+  Space,
+  Popconfirm,
+  message,
+  Upload,
+  DatePicker,
+  Segmented,
+  Tooltip,
+} from 'antd'
+import dayjs from 'dayjs'
+import ReactECharts from 'echarts-for-react'
+import {
+  PlusOutlined,
+  DeleteOutlined,
+  EditOutlined,
+  DownloadOutlined,
+  UploadOutlined,
+  LineChartOutlined,
+  EyeOutlined,
+  EyeInvisibleOutlined,
+  ThunderboltOutlined,
+  FileAddOutlined,
+} from '@ant-design/icons'
+import { portfolioApi } from '../api/client'
+import { useWorkspace } from '../context/WorkspaceContext'
+import { ChangePill, SignedMoney, MoneyText, AssetIdentity } from '../components/Formatters'
+import AssetAutoComplete from '../components/AssetAutoComplete'
+
+const { Option } = Select
+
+const PALETTE = ['#2563eb', '#0ea5e9', '#8b5cf6', '#f59e0b', '#10b981', '#ec4899', '#64748b']
+
+export default function Portfolio() {
+  const { refreshTick, openAnalysis, isDark, privacyMode, togglePrivacy } = useWorkspace()
+  const [data, setData] = useState({ holdings: [], summary: {} })
+  const [loading, setLoading] = useState(false)
+  const [seeding, setSeeding] = useState(false)
+  const [tabFilter, setTabFilter] = useState('all')
+  const [modalOpen, setModalOpen] = useState(false)
+  const [editItem, setEditItem] = useState(null)
+  const [form] = Form.useForm()
+
+  const load = async (silent = false) => {
+    if (!silent) setLoading(true)
+    try {
+      const res = await portfolioApi.list()
+      setData(res.data)
+    } catch (e) {
+      message.error('获取持仓失败: ' + (e.response?.data?.detail || e.message))
+    } finally {
+      if (!silent) setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    load(refreshTick > 0)
+  }, [refreshTick])
+
+  const openAdd = () => {
+    setEditItem(null)
+    form.resetFields()
+    form.setFieldsValue({ type: 'stock', buy_date: dayjs() })
+    setModalOpen(true)
+  }
+
+  const openEdit = (item) => {
+    setEditItem(item)
+    form.setFieldsValue({
+      type: item.type,
+      code: item.code,
+      name: item.name,
+      holding_amount: item.holding_amount,
+      yield_rate: item.yield_rate,
+      shares: item.shares,
+      cost_price: item.cost_price,
+      buy_date: item.buy_date ? dayjs(item.buy_date) : dayjs(),
+    })
+    setModalOpen(true)
+  }
+
+  const handleSeedDemo = async () => {
+    setSeeding(true)
+    try {
+      const res = await portfolioApi.seedDemo()
+      message.success(`已载入 ${res.data?.added || 0} 只示例持仓标的，实时行情与归因图表已激活`)
+      load()
+    } catch (e) {
+      message.error('载入示例组合失败：' + (e.response?.data?.detail || e.message))
+    } finally {
+      setSeeding(false)
+    }
+  }
+
+  const handleSubmit = async () => {
+    try {
+      const raw = await form.validateFields()
+      const values = {
+        ...raw,
+        buy_date: raw.buy_date ? raw.buy_date.format('YYYY-MM-DD') : undefined,
+      }
+      if (editItem) {
+        await portfolioApi.update(editItem.id, values)
+        message.success('持仓已更新')
+      } else {
+        await portfolioApi.create(values)
+        message.success('持仓已添加')
+      }
+      setModalOpen(false)
+      load()
+    } catch (e) {
+      if (e.errorFields) return
+      message.error(e.response?.data?.detail || '保存失败')
+    }
+  }
+
+  const handleDelete = async (id) => {
+    await portfolioApi.remove(id)
+    message.success('持仓已删除')
+    load()
+  }
+
+  const handleImport = async (file) => {
+    try {
+      const res = await portfolioApi.import(file)
+      const { imported = 0, updated = 0 } = res.data
+      message.success(`CSV 导入完成：新增 ${imported} 条，更新 ${updated} 条`)
+      load()
+    } catch (e) {
+      message.error('导入失败：' + (e.response?.data?.detail || e.message))
+    }
+  }
+
+  const holdings = data.holdings || []
+  const summary = data.summary || {}
+  const stocks = useMemo(() => holdings.filter((h) => h.type === 'stock'), [holdings])
+  const funds = useMemo(() => holdings.filter((h) => h.type === 'fund'), [holdings])
+
+  const filteredHoldings = useMemo(() => {
+    if (tabFilter === 'stock') return stocks
+    if (tabFilter === 'fund') return funds
+    return holdings
+  }, [holdings, stocks, funds, tabFilter])
+
+  const totalAssets = summary.total_assets || 0
+  const stockRatio = totalAssets > 0 ? Math.round(((summary.stock_assets || 0) / totalAssets) * 100) : 0
+  const fundRatio = totalAssets > 0 ? 100 - stockRatio : 0
+
+  // 资产配置环形图
+  const allocationOption = useMemo(() => {
+    if (!holdings.length || totalAssets <= 0) return null
+    const sorted = [...holdings]
+      .filter((h) => (h.current_value || 0) > 0)
+      .sort((a, b) => (b.current_value || 0) - (a.current_value || 0))
+    const top = sorted.slice(0, 6)
+    const restVal = sorted.slice(6).reduce((acc, cur) => acc + (cur.current_value || 0), 0)
+    const seriesData = top.map((h) => ({
+      name: h.name || h.market?.name || h.code,
+      value: Number((h.current_value || 0).toFixed(2)),
+    }))
+    if (restVal > 0) {
+      seriesData.push({ name: '其他持仓', value: Number(restVal.toFixed(2)) })
+    }
+
+    return {
+      color: PALETTE,
+      tooltip: {
+        trigger: 'item',
+        formatter: (p) =>
+          privacyMode ? `${p.name}<br/>仓位占比：${p.percent}%` : `${p.name}<br/>市值：¥${p.value} (${p.percent}%)`,
+        backgroundColor: isDark ? '#1e293b' : '#ffffff',
+        borderColor: isDark ? '#334155' : '#e2e8f0',
+        textStyle: { color: isDark ? '#f1f5f9' : '#0f172a', fontSize: 12 },
+      },
+      legend: {
+        orient: 'vertical',
+        right: 6,
+        top: 'middle',
+        itemWidth: 10,
+        itemHeight: 10,
+        textStyle: { color: isDark ? '#94a3b8' : '#475569', fontSize: 12 },
+      },
+      series: [
+        {
+          name: '仓位占比',
+          type: 'pie',
+          radius: ['54%', '78%'],
+          center: ['32%', '50%'],
+          avoidLabelOverlap: true,
+          itemStyle: {
+            borderRadius: 5,
+            borderColor: isDark ? '#111827' : '#ffffff',
+            borderWidth: 2,
+          },
+          label: { show: false },
+          data: seriesData,
+        },
+      ],
+    }
+  }, [holdings, totalAssets, isDark, privacyMode])
+
+  // 个股/基金盈亏贡献分布条形图
+  const pnlBarOption = useMemo(() => {
+    if (!holdings.length) return null
+    const sorted = [...holdings]
+      .sort((a, b) => (a.total_profit || 0) - (b.total_profit || 0))
+      .slice(-8)
+    const axisColor = isDark ? '#334155' : '#e2e8f0'
+    const labelColor = isDark ? '#94a3b8' : '#475569'
+    const upColor = isDark ? '#fb7185' : '#e11d48'
+    const downColor = isDark ? '#34d399' : '#059669'
+
+    return {
+      tooltip: {
+        trigger: 'axis',
+        axisPointer: { type: 'shadow' },
+        formatter: (params) => {
+          const p = params[0]
+          if (privacyMode) return `${p.name}<br/>累计盈亏：¥****`
+          const sign = p.value >= 0 ? '+' : ''
+          return `${p.name}<br/>累计盈亏：${sign}¥${Number(p.value).toLocaleString('zh-CN', { minimumFractionDigits: 2 })}`
+        },
+        backgroundColor: isDark ? '#1e293b' : '#ffffff',
+        borderColor: axisColor,
+        textStyle: { color: isDark ? '#f1f5f9' : '#0f172a', fontSize: 12 },
+      },
+      grid: { left: 96, right: 24, top: 12, bottom: 22 },
+      xAxis: {
+        type: 'value',
+        axisLabel: {
+          color: labelColor,
+          fontSize: 11,
+          formatter: (v) => (privacyMode ? '**' : v),
+        },
+        splitLine: { lineStyle: { color: axisColor, type: 'dashed' } },
+      },
+      yAxis: {
+        type: 'category',
+        data: sorted.map((h) => (h.name || h.market?.name || h.code).slice(0, 6)),
+        axisLine: { lineStyle: { color: axisColor } },
+        axisTick: { show: false },
+        axisLabel: { color: labelColor, fontSize: 12 },
+      },
+      series: [
+        {
+          type: 'bar',
+          barMaxWidth: 16,
+          data: sorted.map((h) => {
+            const v = Number((h.total_profit || 0).toFixed(2))
+            return {
+              value: v,
+              itemStyle: {
+                color: v >= 0 ? upColor : downColor,
+                borderRadius: v >= 0 ? [0, 4, 4, 0] : [4, 0, 0, 4],
+              },
+            }
+          }),
+        },
+      ],
+    }
+  }, [holdings, isDark, privacyMode])
+
+  const columns = [
+    {
+      title: '证券 / 基金标的',
+      key: 'identity',
+      width: 210,
+      fixed: 'left',
+      render: (_, r) => (
+        <AssetIdentity
+          name={r.name || r.market?.name}
+          code={r.code}
+          type={r.type}
+          onClick={() => openAnalysis({ type: r.type, code: r.code, name: r.name || r.market?.name })}
+        />
+      ),
+    },
+    {
+      title: '持仓市值',
+      dataIndex: 'current_value',
+      align: 'right',
+      width: 135,
+      sorter: (a, b) => (a.current_value || 0) - (b.current_value || 0),
+      render: (v, r) => (
+        <div>
+          <div style={{ fontWeight: 600 }}>
+            <MoneyText value={v} />
+          </div>
+          <div className="num-mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+            仓位 {r.weight_pct?.toFixed(1) || '0.0'}%
+          </div>
+        </div>
+      ),
+    },
+    {
+      title: '现价 / 估值',
+      key: 'price',
+      align: 'right',
+      width: 125,
+      render: (_, r) => {
+        if (r.type === 'fund') {
+          const nav = r.market?.est_nav || r.market?.nav
+          return (
+            <div>
+              <div className="num-mono" style={{ fontWeight: 600 }}>
+                {nav ? Number(nav).toFixed(4) : '--'}
+              </div>
+              <div className="num-mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                确认 {r.market?.nav ? Number(r.market.nav).toFixed(4) : '--'}
+              </div>
+            </div>
+          )
+        }
+        return (
+          <div>
+            <div className="num-mono" style={{ fontWeight: 600 }}>
+              {r.market?.price ? Number(r.market.price).toFixed(3) : '--'}
+            </div>
+            <div className="num-mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+              成本 {r.cost_price != null ? Number(r.cost_price).toFixed(3) : '--'}
+            </div>
+          </div>
+        )
+      },
+    },
+    {
+      title: '份额 / 股数',
+      key: 'shares',
+      align: 'right',
+      width: 110,
+      render: (_, r) =>
+        r.type === 'stock' ? (
+          <span className="num-mono">
+            {privacyMode ? '****' : `${r.shares?.toLocaleString('zh-CN') ?? '--'} 股`}
+          </span>
+        ) : (
+          <span className="text-muted" style={{ fontSize: 12 }}>
+            按金额计价
+          </span>
+        ),
+    },
+    {
+      title: '当日涨跌',
+      key: 'day_pct',
+      align: 'right',
+      width: 105,
+      sorter: (a, b) => {
+        const va = a.type === 'fund' ? a.market?.est_change_pct || 0 : a.market?.change_pct || 0
+        const vb = b.type === 'fund' ? b.market?.est_change_pct || 0 : b.market?.change_pct || 0
+        return va - vb
+      },
+      render: (_, r) => (
+        <ChangePill value={r.type === 'fund' ? r.market?.est_change_pct : r.market?.change_pct} />
+      ),
+    },
+    {
+      title: '当日盈亏',
+      dataIndex: 'day_profit',
+      align: 'right',
+      width: 125,
+      sorter: (a, b) => (a.day_profit || 0) - (b.day_profit || 0),
+      render: (v) => <SignedMoney value={v} strong />,
+    },
+    {
+      title: '持有总盈亏',
+      dataIndex: 'total_profit',
+      align: 'right',
+      width: 145,
+      sorter: (a, b) => (a.total_profit || 0) - (b.total_profit || 0),
+      render: (v, r) => (
+        <div>
+          <div>
+            <SignedMoney value={v} strong />
+          </div>
+          <div className={`num-mono ${(r.profit_rate || 0) >= 0 ? 'text-up' : 'text-down'}`} style={{ fontSize: 11.5 }}>
+            {r.profit_rate != null ? `${r.profit_rate >= 0 ? '+' : ''}${r.profit_rate.toFixed(2)}%` : '--'}
+          </div>
+        </div>
+      ),
+    },
+    {
+      title: '建仓日',
+      dataIndex: 'buy_date',
+      align: 'center',
+      width: 108,
+      render: (v) => <span className="num-mono text-muted">{v || '--'}</span>,
+    },
+    {
+      title: '操作',
+      key: 'actions',
+      align: 'right',
+      width: 130,
+      fixed: 'right',
+      render: (_, r) => (
+        <Space size={4} onClick={(e) => e.stopPropagation()}>
+          <Tooltip title="K线 / 净值诊断">
+            <Button
+              type="text"
+              size="small"
+              icon={<LineChartOutlined />}
+              onClick={() => openAnalysis({ type: r.type, code: r.code, name: r.name || r.market?.name })}
+            />
+          </Tooltip>
+          <Tooltip title="编辑持仓">
+            <Button type="text" size="small" icon={<EditOutlined />} onClick={() => openEdit(r)} />
+          </Tooltip>
+          <Popconfirm title="确认删除该条持仓？" onConfirm={() => handleDelete(r.id)}>
+            <Button type="text" size="small" danger icon={<DeleteOutlined />} />
+          </Popconfirm>
+        </Space>
+      ),
+    },
+  ]
+
+  const watchType = Form.useWatch('type', form)
+
+  return (
+    <div>
+      {/* 顶部专业四维资产总览条 */}
+      <div className="kpi-grid">
+        <div className="kpi-card">
+          <div className="kpi-label">
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              组合净资产总值
+              <span
+                style={{ cursor: 'pointer', color: 'var(--text-muted)' }}
+                onClick={togglePrivacy}
+                title={privacyMode ? '显示金额' : '隐藏金额'}
+              >
+                {privacyMode ? <EyeInvisibleOutlined /> : <EyeOutlined />}
+              </span>
+            </span>
+            <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>实时估值汇总</span>
+          </div>
+          <div className="kpi-value num-mono">
+            {privacyMode
+              ? '¥ ****'
+              : `¥${(summary.total_assets || 0).toLocaleString('zh-CN', {
+                  minimumFractionDigits: 2,
+                  maximumFractionDigits: 2,
+                })}`}
+          </div>
+          <div className="kpi-foot">
+            <span>
+              投入本金 <MoneyText value={summary.total_cost || 0} />
+            </span>
+          </div>
+        </div>
+
+        <div className="kpi-card">
+          <div className="kpi-label">
+            <span>持有累计盈亏</span>
+            <ChangePill value={summary.total_profit_rate || 0} />
+          </div>
+          <div className={`kpi-value num-mono ${(summary.total_profit || 0) >= 0 ? 'text-up' : 'text-down'}`}>
+            {privacyMode
+              ? `${(summary.total_profit || 0) >= 0 ? '+' : '-'}¥ ****`
+              : `${(summary.total_profit || 0) >= 0 ? '+' : '-'}¥${Math.abs(
+                  summary.total_profit || 0
+                ).toLocaleString('zh-CN', {
+                  minimumFractionDigits: 2,
+                  maximumFractionDigits: 2,
+                })}`}
+          </div>
+          <div className="kpi-foot">
+            <span>
+              股票 <SignedMoney value={summary.stock_total || 0} />
+            </span>
+            <span>
+              基金 <SignedMoney value={summary.fund_total || 0} />
+            </span>
+          </div>
+        </div>
+
+        <div className="kpi-card">
+          <div className="kpi-label">
+            <span>今日预估盈亏</span>
+            <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>盘中动态计算</span>
+          </div>
+          <div className={`kpi-value num-mono ${(summary.today_profit || 0) >= 0 ? 'text-up' : 'text-down'}`}>
+            {privacyMode
+              ? `${(summary.today_profit || 0) >= 0 ? '+' : '-'}¥ ****`
+              : `${(summary.today_profit || 0) >= 0 ? '+' : '-'}¥${Math.abs(
+                  summary.today_profit || 0
+                ).toLocaleString('zh-CN', {
+                  minimumFractionDigits: 2,
+                  maximumFractionDigits: 2,
+                })}`}
+          </div>
+          <div className="kpi-foot">
+            <span>
+              股票 <SignedMoney value={summary.stock_today || 0} />
+            </span>
+            <span>
+              基金 <SignedMoney value={summary.fund_today || 0} />
+            </span>
+          </div>
+        </div>
+
+        <div className="kpi-card">
+          <div className="kpi-label">
+            <span>大类资产配比</span>
+            <span className="num-mono" style={{ fontSize: 12 }}>
+              {stocks.length} 股 · {funds.length} 基
+            </span>
+          </div>
+          <div style={{ margin: '12px 0 8px' }}>
+            <div
+              style={{
+                display: 'flex',
+                height: 10,
+                borderRadius: 999,
+                overflow: 'hidden',
+                background: 'var(--bg-elevated)',
+              }}
+            >
+              <div style={{ width: `${stockRatio}%`, background: '#f59e0b', transition: 'width 0.3s' }} />
+              <div style={{ width: `${fundRatio}%`, background: '#2563eb', transition: 'width 0.3s' }} />
+            </div>
+          </div>
+          <div className="kpi-foot" style={{ justifyContent: 'space-between' }}>
+            <span>
+              <span style={{ color: '#f59e0b', marginRight: 4 }}>●</span>股票 {stockRatio}%
+            </span>
+            <span>
+              <span style={{ color: '#2563eb', marginRight: 4 }}>●</span>基金 {fundRatio}%
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* 可视化资产结构与收益归因看板 */}
+      {holdings.length > 0 && (
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(420px, 1fr))',
+            gap: 14,
+            marginBottom: 16,
+          }}
+        >
+          <div className="surface-card" style={{ padding: '14px 18px 8px' }}>
+            <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 4 }}>重仓与仓位结构分布</div>
+            {allocationOption && <ReactECharts option={allocationOption} style={{ height: 210 }} notMerge />}
+          </div>
+
+          <div className="surface-card" style={{ padding: '14px 18px 8px' }}>
+            <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 4 }}>持仓累计盈亏贡献排行（元）</div>
+            {pnlBarOption && <ReactECharts option={pnlBarOption} style={{ height: 210 }} notMerge />}
+          </div>
+        </div>
+      )}
+
+      {/* 空仓冷启动引导卡 vs 持仓明细主表 */}
+      {!loading && holdings.length === 0 ? (
+        <div className="surface-card onboarding-panel">
+          <div>
+            <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--text-primary)' }}>
+              开始构建你的专属投研资产组合
+            </div>
+            <div style={{ fontSize: 13.5, color: 'var(--text-secondary)', marginTop: 6 }}>
+              添加股票或公募基金后，将自动开启实时净值估算、重仓结构环图、盈亏排行与前复权 K 线联动诊断
+            </div>
+          </div>
+
+          <div className="onboarding-cards">
+            <div className="onboarding-card" onClick={openAdd}>
+              <FileAddOutlined style={{ fontSize: 20, color: 'var(--brand-primary)' }} />
+              <div style={{ fontWeight: 600, fontSize: 14 }}>搜索手动建仓</div>
+              <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                输入简称或 6 位代码联想检索，自动带出实时股价与净值
+              </div>
+            </div>
+
+            <Upload
+              accept=".csv"
+              beforeUpload={(f) => {
+                handleImport(f)
+                return false
+              }}
+              showUploadList={false}
+            >
+              <div className="onboarding-card" style={{ height: '100%' }}>
+                <UploadOutlined style={{ fontSize: 20, color: '#10b981' }} />
+                <div style={{ fontWeight: 600, fontSize: 14 }}>导入 CSV 持仓单</div>
+                <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                  自动兼容 Excel 保存的 GBK 与 UTF-8 编码表格批量导入
+                </div>
+              </div>
+            </Upload>
+
+            <div className="onboarding-card" onClick={seeding ? undefined : handleSeedDemo}>
+              <ThunderboltOutlined style={{ fontSize: 20, color: '#f59e0b' }} />
+              <div style={{ fontWeight: 600, fontSize: 14 }}>
+                {seeding ? '正在载入组合...' : '一键载入示例组合'}
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                立即填入 6 只经典股基标的，直观预览全部图表与看盘体验
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="surface-card-flush fin-table">
+          <div className="section-header">
+            <Space size={14} wrap>
+              <span className="section-title">持仓资产明细</span>
+              <Segmented
+                value={tabFilter}
+                onChange={setTabFilter}
+                options={[
+                  { label: `全部 (${holdings.length})`, value: 'all' },
+                  { label: `A股 (${stocks.length})`, value: 'stock' },
+                  { label: `基金 (${funds.length})`, value: 'fund' },
+                ]}
+              />
+            </Space>
+
+            <Space wrap>
+              <Upload
+                accept=".csv"
+                beforeUpload={(f) => {
+                  handleImport(f)
+                  return false
+                }}
+                showUploadList={false}
+              >
+                <Button icon={<UploadOutlined />}>导入 CSV</Button>
+              </Upload>
+              <Button icon={<DownloadOutlined />} href={portfolioApi.exportCsv()} download>
+                导出 CSV
+              </Button>
+              <Button type="primary" icon={<PlusOutlined />} onClick={openAdd}>
+                新增持仓
+              </Button>
+            </Space>
+          </div>
+
+          <Table
+            rowKey="id"
+            dataSource={filteredHoldings}
+            columns={columns}
+            loading={loading}
+            pagination={false}
+            scroll={{ x: 1080 }}
+            rowClassName={() => 'clickable-row'}
+            onRow={(record) => ({
+              onClick: () =>
+                openAnalysis({
+                  type: record.type,
+                  code: record.code,
+                  name: record.name || record.market?.name,
+                }),
+            })}
+          />
+        </div>
+      )}
+
+      {/* 新增 / 编辑持仓弹窗 */}
+      <Modal
+        title={editItem ? '编辑持仓记录' : '新增持仓标的'}
+        open={modalOpen}
+        onOk={handleSubmit}
+        onCancel={() => setModalOpen(false)}
+        destroyOnClose
+        width={490}
+      >
+        <Form form={form} layout="vertical" style={{ marginTop: 16 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: '135px 1fr', gap: 12 }}>
+            <Form.Item name="type" label="资产类型" rules={[{ required: true }]}>
+              <Select disabled={!!editItem}>
+                <Option value="stock">A股 / ETF</Option>
+                <Option value="fund">场外基金</Option>
+              </Select>
+            </Form.Item>
+            <Form.Item name="code" label="代码 / 简称联想检索" rules={[{ required: true, message: '请输入代码' }]}>
+              <AssetAutoComplete
+                disabled={!!editItem}
+                assetType={watchType || 'stock'}
+                onSelectAsset={({ code, name, price }) => {
+                  form.setFieldsValue({
+                    code,
+                    name: name || form.getFieldValue('name'),
+                    cost_price:
+                      !editItem && watchType === 'stock' && price && !form.getFieldValue('cost_price')
+                        ? price
+                        : form.getFieldValue('cost_price'),
+                  })
+                }}
+              />
+            </Form.Item>
+          </div>
+
+          <Form.Item name="name" label="标的名称">
+            <Input placeholder="选中联想项或保存后自动补全" />
+          </Form.Item>
+
+          {watchType === 'fund' && (
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+              <Form.Item name="holding_amount" label="当前持有金额（元）" rules={[{ required: true }]}>
+                <InputNumber style={{ width: '100%' }} min={0} precision={2} placeholder="如 10000.00" />
+              </Form.Item>
+              <Form.Item name="yield_rate" label="当前持有收益率（%）" rules={[{ required: true }]}>
+                <InputNumber style={{ width: '100%' }} precision={2} placeholder="盈利填正，亏损填负" />
+              </Form.Item>
+            </div>
+          )}
+
+          {watchType === 'stock' && (
+            <>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                <Form.Item name="shares" label="持有股数" rules={[{ required: true }]}>
+                  <InputNumber style={{ width: '100%' }} min={0} precision={0} placeholder="如 1000" />
+                </Form.Item>
+                <Form.Item name="cost_price" label="持仓成本价（元）" rules={[{ required: true }]}>
+                  <InputNumber style={{ width: '100%' }} min={0} precision={3} placeholder="如 32.500" />
+                </Form.Item>
+              </div>
+              <Form.Item
+                name="buy_date"
+                label="建仓日期（今日建仓按成本价计算当日盈亏，历史仓位按昨收价计算）"
+                rules={[{ required: true, message: '请选择买入日期' }]}
+              >
+                <DatePicker style={{ width: '100%' }} disabledDate={(d) => d && d.isAfter(dayjs())} />
+              </Form.Item>
+            </>
+          )}
+        </Form>
+      </Modal>
+    </div>
+  )
+}

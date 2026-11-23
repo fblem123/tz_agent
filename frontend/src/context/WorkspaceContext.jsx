@@ -1,0 +1,124 @@
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react'
+
+const WorkspaceContext = createContext(null)
+
+export function WorkspaceProvider({ children }) {
+  const [themeMode, setThemeMode] = useState(() => {
+    return localStorage.getItem('tz_theme_mode') || 'light'
+  })
+  const [privacyMode, setPrivacyMode] = useState(() => {
+    return localStorage.getItem('tz_privacy_mode') === '1'
+  })
+  const [siderCollapsed, setSiderCollapsed] = useState(() => {
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) return true
+    return localStorage.getItem('tz_sider_collapsed') === '1'
+  })
+
+  const [refreshTick, setRefreshTick] = useState(0)
+  const [lastRefresh, setLastRefresh] = useState(() => new Date())
+  const [autoRefresh, setAutoRefresh] = useState(false)
+
+  // 全局共用行情深度分析抽屉状态
+  const [drawerTarget, setDrawerTarget] = useState(null) // { type: 'stock'|'fund', code, name }
+  // 全局快捷交易建仓弹窗状态
+  const [quickTradeTarget, setQuickTradeTarget] = useState(null) // { type, code, name, price, action }
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', themeMode)
+    localStorage.setItem('tz_theme_mode', themeMode)
+  }, [themeMode])
+
+  const toggleTheme = useCallback(() => {
+    setThemeMode((prev) => (prev === 'light' ? 'dark' : 'light'))
+  }, [])
+
+  const togglePrivacy = useCallback(() => {
+    setPrivacyMode((prev) => {
+      const next = !prev
+      localStorage.setItem('tz_privacy_mode', next ? '1' : '0')
+      return next
+    })
+  }, [])
+
+  const toggleSider = useCallback(() => {
+    setSiderCollapsed((prev) => {
+      const next = !prev
+      localStorage.setItem('tz_sider_collapsed', next ? '1' : '0')
+      return next
+    })
+  }, [])
+
+  const triggerRefresh = useCallback(() => {
+    setLastRefresh(new Date())
+    setRefreshTick((t) => t + 1)
+  }, [])
+
+  useEffect(() => {
+    if (!autoRefresh) return undefined
+    const timer = setInterval(() => {
+      setLastRefresh(new Date())
+      setRefreshTick((t) => t + 1)
+    }, 15000)
+    return () => clearInterval(timer)
+  }, [autoRefresh])
+
+  const openAnalysis = useCallback((target) => {
+    if (!target?.code) return
+    setDrawerTarget({
+      type: target.type || 'stock',
+      code: target.code,
+      name: target.name || '',
+    })
+  }, [])
+
+  const closeAnalysis = useCallback(() => {
+    setDrawerTarget(null)
+  }, [])
+
+  const openQuickTrade = useCallback((target) => {
+    setQuickTradeTarget({
+      type: target?.type || 'stock',
+      code: target?.code || '',
+      name: target?.name || '',
+      price: target?.price || undefined,
+      action: target?.action || 'buy',
+    })
+  }, [])
+
+  const closeQuickTrade = useCallback(() => {
+    setQuickTradeTarget(null)
+  }, [])
+
+  return (
+    <WorkspaceContext.Provider
+      value={{
+        themeMode,
+        isDark: themeMode === 'dark',
+        toggleTheme,
+        privacyMode,
+        togglePrivacy,
+        siderCollapsed,
+        toggleSider,
+        refreshTick,
+        lastRefresh,
+        autoRefresh,
+        setAutoRefresh,
+        triggerRefresh,
+        drawerTarget,
+        openAnalysis,
+        closeAnalysis,
+        quickTradeTarget,
+        openQuickTrade,
+        closeQuickTrade,
+      }}
+    >
+      {children}
+    </WorkspaceContext.Provider>
+  )
+}
+
+export function useWorkspace() {
+  const ctx = useContext(WorkspaceContext)
+  if (!ctx) throw new Error('useWorkspace must be used inside WorkspaceProvider')
+  return ctx
+}

@@ -1,0 +1,58 @@
+from sqlalchemy import Column, Integer, String, Float, Date, DateTime, Text
+from sqlalchemy.sql import func
+from database import Base
+
+
+class Holding(Base):
+    __tablename__ = "holdings"
+
+    id = Column(Integer, primary_key=True, index=True)
+    type = Column(String(10), nullable=False)   # 'stock' | 'fund'
+    code = Column(String(20), nullable=False)
+    name = Column(String(100))
+    # 基金字段
+    holding_amount = Column(Float)   # 持有金额（元）
+    yield_rate = Column(Float)       # 持有收益率（%）
+    # 股票字段
+    shares = Column(Float)           # 持有股数
+    cost_price = Column(Float)       # 成本价
+    buy_date = Column(Date)          # 买入日期（股票用，决定当日盈亏基准）
+    created_at = Column(DateTime, server_default=func.now())
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
+
+
+class Transaction(Base):
+    __tablename__ = "transactions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    type = Column(String(10), nullable=False)    # 'stock' | 'fund'
+    code = Column(String(20), nullable=False)
+    name = Column(String(100))
+    action = Column(String(20), nullable=False)  # 'buy' | 'sell' | 'dividend'
+    amount = Column(Float)    # 交易金额（元）
+    price = Column(Float)     # 价格/净值
+    shares = Column(Float)    # 份额
+    fee = Column(Float, default=0)
+    date = Column(Date, nullable=False)
+    notes = Column(Text)
+    sync_portfolio = Column(Integer, default=0)   # 是否已同步持仓
+    created_at = Column(DateTime, server_default=func.now())
+
+
+class WatchItem(Base):
+    __tablename__ = "watchlist"
+
+    id = Column(Integer, primary_key=True, index=True)
+    type = Column(String(10), nullable=False)   # 'stock' | 'fund'
+    code = Column(String(20), nullable=False)
+    name = Column(String(100))
+    added_at = Column(DateTime, server_default=func.now())
+
+
+class StrategyPreset(Base):
+    __tablename__ = "strategy_presets"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(50))
+    settings = Column(Text)    # JSON string
+    created_at = Column(DateTime, server_default=func.now())
