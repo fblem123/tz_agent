@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import {
   Table,
   Button,
@@ -13,7 +13,7 @@ import {
   Empty,
 } from 'antd'
 import { PlusOutlined, DeleteOutlined, SyncOutlined, SearchOutlined } from '@ant-design/icons'
-import { txApi } from '../api/client'
+import { createTransactionRequestId, txApi } from '../api/client'
 import { useWorkspace } from '../context/WorkspaceContext'
 import { MoneyText, AssetIdentity } from '../components/Formatters'
 
@@ -31,6 +31,8 @@ export default function Transactions() {
   const [data, setData] = useState([])
   const [loading, setLoading] = useState(false)
   const [filters, setFilters] = useState({})
+  const syncAttempts = useRef(new Map())
+  const syncing = useRef(new Set())
 
   const load = async (silent = false) => {
     if (!silent) setLoading(true)
@@ -55,12 +57,18 @@ export default function Transactions() {
   }
 
   const handleSync = async (id) => {
+    if (syncing.current.has(id)) return
+    syncing.current.add(id)
     try {
-      await txApi.sync(id)
+      const requestId = syncAttempts.current.get(id) ?? createTransactionRequestId()
+      syncAttempts.current.set(id, requestId)
+      await txApi.sync(id, requestId)
       message.success('已同步更新至持仓组合')
       load()
     } catch (e) {
       message.error(e.response?.data?.detail || '同步失败')
+    } finally {
+      syncing.current.delete(id)
     }
   }
 

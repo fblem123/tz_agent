@@ -27,12 +27,22 @@ export const portfolioApi = {
   },
 }
 
+export function createTransactionRequestId() {
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  bytes[6] = (bytes[6] & 15) | 64
+  bytes[8] = (bytes[8] & 63) | 128
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
+}
+
 // 交易流水
 export const txApi = {
   list: (params) => api.get('/transactions', { params }),
-  create: (data) => api.post('/transactions', data),
+  create: (data, requestId) =>
+    api.post('/transactions', data, { headers: { 'Idempotency-Key': requestId } }),
   remove: (id) => api.delete(`/transactions/${id}`),
-  sync: (id) => api.post(`/transactions/${id}/sync`),
+  sync: (id, requestId) =>
+    api.post(`/transactions/${id}/sync`, undefined, { headers: { 'Idempotency-Key': requestId } }),
 }
 
 // 选股策略与自定义预设

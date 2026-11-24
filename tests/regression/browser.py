@@ -35,6 +35,11 @@ class Browser(unittest.TestCase):
         self.page.set_default_timeout(5000)
         self.errors, self.requests, self.unexpected = [], [], []
         self.authenticated = True
+        self.trade_keys = []
+        self.trade_payloads = []
+        self.sync_keys = []
+        self.fail_trade_once = False
+        self.fail_sync_once = False
         self.report_status = "queued"
         self.page.on("pageerror", lambda error: self.errors.append(str(error)))
         self.context.route("**/*", self.handle)
@@ -70,6 +75,7 @@ class Browser(unittest.TestCase):
             "/api/portfolio/demo": {"added": 6},
             "/api/portfolio/import": {"imported": 1, "updated": 0},
             "/api/market/stock/sh600036": STOCK,
+            "/api/market/stock/600036": STOCK,
             "/api/watchlist": [STOCK],
             "/api/watchlist/search": [STOCK],
             "/api/watchlist/stock/sh600036/analysis": {**STOCK, "kline": BARS, "score": 75, "position": 70},
@@ -85,6 +91,16 @@ class Browser(unittest.TestCase):
             "/api/assistant/reports": {"enabled": True, "runs": []},
             f"/api/assistant/reports/{RUN}": self.run_data(),
         }
+        if path == "/api/transactions" and method == "POST":
+            self.trade_keys.append(request.headers.get("idempotency-key"))
+            self.trade_payloads.append(request.post_data_json)
+            if self.fail_trade_once and len(self.trade_keys) == 1:
+                return route.abort()
+            return route.fulfill(json={**STOCK, "sync_portfolio": True})
+        if path == "/api/transactions/1/sync" and method == "POST":
+            self.sync_keys.append(request.headers.get("idempotency-key"))
+            if self.fail_sync_once and len(self.sync_keys) == 1:
+                return route.abort()
         research = "/api/assistant/research/documents"
         if path == research:
             if method == "POST":
@@ -190,6 +206,39 @@ class Browser(unittest.TestCase):
         dialog.get_by_role("button", name=re.compile(r"确\s*定")).click()
         expect(dialog.get_by_text("卖出股数必须大于 0", exact=True)).to_be_visible()
         self.assertNotIn(("POST", "/api/transactions"), self.requests)
+
+    def test_ui11_transaction_retry_reuses_request_key(self):
+        self.fail_trade_once = True
+        self.visit("/transactions", "交易流水")
+        button = self.page.get_by_role("button", name="记一笔", exact=False).first
+        button.click()
+        dialog = self.page.get_by_role("dialog", name="快捷交易 / 建仓入账")
+        code = dialog.get_by_role("combobox").last
+        code.fill("600036")
+        self.page.locator(".ant-select-dropdown:visible").get_by_text("回归银行", exact=True).click()
+        dialog.locator('input[id$="amount"]').fill("1000")
+        submit = dialog.get_by_role("button", name=re.compile(r"确\s*定"))
+        submit.click()
+        expect(self.page.get_by_text("操作失败", exact=True)).to_be_visible()
+        submit.click()
+        expect(dialog).not_to_be_visible()
+        self.assertEqual(len(self.trade_keys), 2)
+        self.assertIsNotNone(self.trade_keys[0])
+        self.assertEqual(self.trade_keys[0], self.trade_keys[1])
+        self.assertEqual(self.trade_payloads[0], self.trade_payloads[1])
+
+    def test_ui12_manual_sync_retry_reuses_request_key(self):
+        self.fail_sync_once = True
+        self.visit("/transactions", "交易流水")
+        sync = self.page.get_by_role("row").filter(has_text="回归银行").get_by_role("button").filter(
+            has_text=re.compile(r"同\s*步"))
+        sync.click()
+        expect(self.page.get_by_text("同步失败", exact=True)).to_be_visible()
+        sync.click()
+        expect(self.page.get_by_text("已同步更新至持仓组合", exact=True)).to_be_visible()
+        self.assertEqual(len(self.sync_keys), 2)
+        self.assertIsNotNone(self.sync_keys[0])
+        self.assertEqual(self.sync_keys[0], self.sync_keys[1])
 
     def test_ui06_assistant_sign_in_and_sse(self):
         self.authenticated = False

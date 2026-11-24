@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Float, Date, DateTime, Text
+from sqlalchemy import Column, Integer, String, Float, Date, DateTime, JSON, Text
 from sqlalchemy.sql import func
 from database import Base
 
@@ -56,3 +56,12 @@ class StrategyPreset(Base):
     name = Column(String(50))
     settings = Column(Text)    # JSON string
     created_at = Column(DateTime, server_default=func.now())
+
+
+class TransactionRequest(Base):
+    __tablename__ = "transaction_requests"
+
+    account_id = Column(String(80), primary_key=True)
+    request_id = Column(String(36), primary_key=True)
+    fingerprint = Column(String(64), nullable=False)
+    response = Column(JSON, nullable=True)

@@ -1,7 +1,7 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { Modal, Form, Select, Input, InputNumber, DatePicker, Switch, message } from 'antd'
 import dayjs from 'dayjs'
-import { txApi } from '../api/client'
+import { createTransactionRequestId, txApi } from '../api/client'
 import { useWorkspace } from '../context/WorkspaceContext'
 import AssetAutoComplete from './AssetAutoComplete'
 
@@ -10,12 +10,15 @@ const { Option } = Select
 export default function QuickTradeModal() {
   const { quickTradeTarget, closeQuickTrade, triggerRefresh } = useWorkspace()
   const [submitting, setSubmitting] = useState(false)
+  const inFlight = useRef(false)
+  const attempt = useRef()
   const [form] = Form.useForm()
 
   const watchType = Form.useWatch('type', form)
 
   useEffect(() => {
     if (!quickTradeTarget) return
+    attempt.current = undefined
     form.resetFields()
     form.setFieldsValue({
       type: quickTradeTarget.type || 'stock',
@@ -43,23 +46,33 @@ export default function QuickTradeModal() {
   }
 
   const handleOk = async () => {
+    if (inFlight.current) return
+    inFlight.current = true
     try {
-      const values = await form.validateFields()
-      setSubmitting(true)
-      const payload = {
-        ...values,
-        date: (values.date || dayjs()).format('YYYY-MM-DD'),
-        fee: values.fee ?? 0,
-        sync_portfolio: !!values.sync_portfolio,
+      // Keep the submitted values stable across retry, including async quote enrichment.
+      let submission = attempt.current
+      if (!submission) {
+        const values = await form.validateFields()
+        const payload = {
+          ...values,
+          date: (values.date || dayjs()).format('YYYY-MM-DD'),
+          fee: values.fee ?? 0,
+          sync_portfolio: !!values.sync_portfolio,
+        }
+        submission = { payload, id: createTransactionRequestId() }
+        attempt.current = submission
       }
-      await txApi.create(payload)
-      message.success(payload.sync_portfolio ? '交易已入账并自动同步至持仓组合' : '交易流水已记录')
+      setSubmitting(true)
+      const { data: transaction } = await txApi.create(submission.payload, submission.id)
+      attempt.current = undefined
+      message.success(transaction.sync_portfolio ? '交易已入账并自动同步至持仓组合' : '交易流水已记录')
       closeQuickTrade()
       triggerRefresh()
     } catch (e) {
-      if (e.errorFields) return
+      if (typeof e === 'object' && e !== null && 'errorFields' in e) return
       message.error(e.response?.data?.detail || '操作失败')
     } finally {
+      inFlight.current = false
       setSubmitting(false)
     }
   }
@@ -70,11 +83,13 @@ export default function QuickTradeModal() {
       open={!!quickTradeTarget}
       onOk={handleOk}
       confirmLoading={submitting}
-      onCancel={closeQuickTrade}
+      onCancel={() => { if (!inFlight.current) closeQuickTrade() }}
       destroyOnClose
       width={520}
     >
-      <Form form={form} layout="vertical" style={{ marginTop: 14 }}>
+      <Form form={form} layout="vertical" disabled={submitting}
+        onValuesChange={() => { if (!inFlight.current) attempt.current = undefined }}
+        style={{ marginTop: 14 }}>
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
           <Form.Item name="type" label="资产类型" rules={[{ required: true }]}>
             <Select>

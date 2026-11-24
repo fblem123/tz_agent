@@ -10,6 +10,7 @@ from contextlib import ExitStack
 from datetime import date, timedelta
 from threading import Barrier
 from unittest.mock import AsyncMock, patch
+from uuid import uuid4
 
 from fastapi.testclient import TestClient
 from sqlalchemy import inspect
@@ -18,8 +19,8 @@ DB = tempfile.TemporaryDirectory()
 os.environ.update(DATABASE_URL=os.environ.get("CORE_REGRESSION_DATABASE_URL") or f"sqlite:///{DB.name}/core.db", RAG_DATABASE_URL="", REPORT_DATABASE_URL="")
 from database import SessionLocal, engine  # noqa: E402
 from main import app  # noqa: E402
-from routers.transactions import _market_today, _sync_to_portfolio  # noqa: E402
-from models import Holding, StrategyPreset, Transaction, WatchItem  # noqa: E402
+from services.transactions import _market_today, _sync_to_portfolio  # noqa: E402
+from models import Holding, StrategyPreset, Transaction, TransactionRequest, WatchItem  # noqa: E402
 from services.codes import normalize_fund_code, normalize_stock_code  # noqa: E402
 from services.fund import analyze_fund  # noqa: E402
 from services.market import _parse_one, analyze_stock  # noqa: E402
@@ -45,12 +46,17 @@ class Core(unittest.TestCase):
 
     def setUp(self):
         with SessionLocal() as db:
-            for table in (Holding, WatchItem, StrategyPreset, Transaction):
+            for table in (TransactionRequest, Holding, WatchItem, StrategyPreset, Transaction):
                 db.query(table).delete()
             db.commit()
 
+    def request(self, method, url, **kwargs):
+        if method == "POST" and url.startswith("/api/transactions") and "headers" not in kwargs:
+            kwargs["headers"] = {"Idempotency-Key": str(uuid4())}
+        return self.client.request(method, url, **kwargs)
+
     def call(self, method, url, status=200, **kwargs):
-        response = self.client.request(method, url, **kwargs)
+        response = self.request(method, url, **kwargs)
         self.assertEqual(response.status_code, status, response.text)
         return response.json()
 
@@ -236,7 +242,7 @@ class Core(unittest.TestCase):
             db.flush()
             raise RuntimeError("fixture")
 
-        with patch("routers.transactions._sync_to_portfolio", side_effect=fail_after_writing):
+        with patch("services.transactions._sync_to_portfolio", side_effect=fail_after_writing):
             self.call("POST", "/api/transactions", 500, json=trade)
         self.assertEqual(self.call("GET", "/api/transactions"), [])
         self.assertEqual(self.call("GET", "/api/portfolio")["holdings"], [])
@@ -254,7 +260,7 @@ class Core(unittest.TestCase):
         def send(request):
             path, arguments = request
             start.wait(timeout=5)
-            return self.client.request(method, path, **arguments)
+            return self.request(method, path, **arguments)
 
         with ThreadPoolExecutor(max_workers=len(requests)) as pool:
             return list(pool.map(send, requests))
@@ -325,6 +331,76 @@ class Core(unittest.TestCase):
         self.assertEqual(self.holding("000001")["holding_amount"], 10)
         self.call("POST", "/api/transactions", json={**trade, "amount": 10})
         self.assertEqual(self.holding("000001")["holding_amount"], 0)
+
+    def test_idem01_same_request_replays_original_and_different_keys_can_repeat_trade(self):
+        self.seed_stock(30)
+        path = "/api/transactions"
+        headers = {"Idempotency-Key": str(uuid4())}
+        first = self.call("POST", path, headers=headers, json=self.sale())
+        replay = self.call("POST", path, headers=headers, json=self.sale(code="600036.SH"))
+        self.assertEqual(replay, first)
+        self.call("POST", path, 409, headers=headers, json=self.sale(shares=9))
+        second = self.call("POST", path, headers={"Idempotency-Key": str(uuid4())}, json=self.sale())
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertEqual(self.holding("sh600036")["shares"], 14)
+
+    def test_idem02_concurrent_same_request_only_applies_once(self):
+        self.seed_stock()
+        arguments = {"headers": {"Idempotency-Key": str(uuid4())}, "json": self.sale()}
+        responses = self.concurrent_calls("POST", ("/api/transactions", arguments), ("/api/transactions", arguments))
+        self.assertEqual([r.status_code for r in responses], [200, 200], [r.text for r in responses])
+        self.assertEqual(responses[0].json(), responses[1].json())
+        self.assertEqual(self.holding("sh600036")["shares"], 2)
+        self.assertEqual(len(self.call("GET", "/api/transactions")), 1)
+
+    def test_idem03_failed_request_rolls_back_claim_holding_and_ledger(self):
+        self.seed_stock()
+        headers = {"Idempotency-Key": str(uuid4())}
+        with patch("services.transactions.trade_result", side_effect=RuntimeError("fixture")):
+            self.call("POST", "/api/transactions", 500, headers=headers, json=self.sale())
+        self.assertEqual(self.holding("sh600036")["shares"], 10)
+        self.assertEqual(self.call("GET", "/api/transactions"), [])
+        with SessionLocal() as db:
+            self.assertEqual(db.query(TransactionRequest).count(), 0)
+        self.call("POST", "/api/transactions", headers=headers, json=self.sale())
+        self.assertEqual(self.holding("sh600036")["shares"], 2)
+
+    def test_idem04_manual_sync_replay_and_cross_operation_conflict(self):
+        self.seed_stock()
+        first = self.call("POST", "/api/transactions", json=self.sale(sync_portfolio=False))
+        second = self.call("POST", "/api/transactions", json=self.sale(sync_portfolio=False))
+        headers = {"Idempotency-Key": str(uuid4())}
+        path = f"/api/transactions/{first['id']}/sync"
+        responses = self.concurrent_calls("POST", (path, {"headers": headers}), (path, {"headers": headers}))
+        self.assertEqual([r.status_code for r in responses], [200, 200])
+        self.assertEqual([r.json() for r in responses], [{"ok": True}, {"ok": True}])
+        self.call("POST", f"/api/transactions/{second['id']}/sync", 409, headers=headers)
+        self.call("POST", "/api/transactions", 409, headers=headers, json=self.sale())
+        self.assertEqual(self.holding("sh600036")["shares"], 2)
+
+    def test_idem05_invalid_key_and_replay_after_record_delete(self):
+        self.seed_stock()
+        path = "/api/transactions"
+        self.call("POST", path, 422, headers={}, json=self.sale())
+        self.call("POST", path, 422, headers={"Idempotency-Key": "not-a-uuid"}, json=self.sale())
+        self.assertEqual(self.holding("sh600036")["shares"], 10)
+        headers = {"Idempotency-Key": str(uuid4())}
+        first = self.call("POST", path, headers=headers, json=self.sale())
+        self.call("DELETE", f"{path}/{first['id']}")
+        self.assertEqual(self.call("POST", path, headers=headers, json=self.sale()), first)
+        self.assertEqual(self.call("GET", path), [])
+        self.assertEqual(self.holding("sh600036")["shares"], 2)
+
+    def test_idem06_request_ids_are_namespaced_by_database_account(self):
+        self.seed_stock()
+        request_id = str(uuid4())
+        with SessionLocal.begin() as db:
+            db.add(TransactionRequest(account_id="other-fixture-ledger", request_id=request_id,
+                                      fingerprint="f" * 64, response={"other_account": True}))
+        result = self.call("POST", "/api/transactions", json=self.sale(), headers={"Idempotency-Key": request_id})
+        self.assertTrue(result["sync_portfolio"])
+        with SessionLocal() as db:
+            self.assertEqual(db.query(TransactionRequest).filter_by(request_id=request_id).count(), 2)
 
 
 if __name__ == "__main__":
