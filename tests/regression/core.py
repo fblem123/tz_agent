@@ -1,0 +1,236 @@
+"""Core API and market computations with deterministic provider fixtures."""
+import asyncio
+import csv
+import io
+import os
+import tempfile
+import unittest
+from contextlib import ExitStack
+from datetime import date
+from unittest.mock import AsyncMock, patch
+
+from fastapi.testclient import TestClient
+
+DB = tempfile.TemporaryDirectory()
+os.environ.update(DATABASE_URL=f"sqlite:///{DB.name}/core.db", RAG_DATABASE_URL="", REPORT_DATABASE_URL="")
+from database import SessionLocal  # noqa: E402
+from main import app  # noqa: E402
+from models import Holding, StrategyPreset, Transaction, WatchItem  # noqa: E402
+from services.codes import normalize_fund_code, normalize_stock_code  # noqa: E402
+from services.fund import analyze_fund  # noqa: E402
+from services.market import _parse_one, analyze_stock  # noqa: E402
+
+STOCK = {"code": "sh600036", "name": "测试银行", "price": 12.0, "prev_close": 11.0,
+         "change_pct": 9.09, "pe": 10, "pb": 1, "turnover": 2, "market_cap": 300, "roe": 15}
+FUND = {"code": "000001", "name": "测试基金", "nav": 1.1, "est_change_pct": 2}
+
+
+class Core(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.resources = ExitStack()
+        cls.client = cls.resources.enter_context(TestClient(app))
+        for route in ("portfolio", "watchlist"):
+            cls.resources.enter_context(patch(f"routers.{route}.fetch_stocks", AsyncMock(
+                side_effect=lambda codes: {code: STOCK for code in codes if code == STOCK["code"]})))
+            cls.resources.enter_context(patch(f"routers.{route}.fetch_funds", AsyncMock(
+                side_effect=lambda codes: {code: FUND for code in codes if code == FUND["code"]})))
+        cls.addClassCleanup(cls.resources.close)
+
+    def setUp(self):
+        with SessionLocal() as db:
+            for table in (Holding, WatchItem, StrategyPreset, Transaction):
+                db.query(table).delete()
+            db.commit()
+
+    def call(self, method, url, status=200, **kwargs):
+        response = self.client.request(method, url, **kwargs)
+        self.assertEqual(response.status_code, status, response.text)
+        return response.json()
+
+    def holding(self, code):
+        rows = self.call("GET", "/api/portfolio")["holdings"]
+        return next(row for row in rows if row["code"] == code)
+
+    def test_core01_health_openapi_and_normalization(self):
+        self.assertEqual(self.call("GET", "/health"), {"status": "ok"})
+        self.assertIn("/api/portfolio", self.call("GET", "/openapi.json")["paths"])
+        for raw, norm in [("600036.SH", "sh600036"), ("000001", "sz000001"), ("920001", "bj920001")]:
+            self.assertEqual(normalize_stock_code(raw), norm)
+        self.assertEqual(normalize_fund_code("000001.of"), "000001")
+
+    def test_core02_market_endpoints_and_missing(self):
+        with patch("main.fetch_stock", AsyncMock(return_value=STOCK)) as stock, \
+             patch("main.fetch_fund", AsyncMock(return_value=FUND)) as fund, \
+             patch("main.fetch_market_indices", AsyncMock(return_value=[STOCK])):
+            self.assertEqual(self.call("GET", "/api/market/indices")[0]["price"], 12)
+            self.assertEqual(self.call("GET", "/api/market/stock/600036.SH"), STOCK)
+            stock.assert_awaited_once_with("sh600036")
+            self.assertEqual(self.call("GET", "/api/market/fund/000001.OF"), FUND)
+            fund.assert_awaited_once_with("000001")
+            stock.return_value = fund.return_value = None
+            self.call("GET", "/api/market/stock/600036", 404)
+            self.call("GET", "/api/market/fund/000001", 404)
+
+    def test_core03_market_payload_timestamp_and_bad_payload(self):
+        parts = [""] * 50
+        for index, value in {1: "测试银行", 3: "12", 4: "11", 30: "20250102150000", 33: "13", 34: "10"}.items():
+            parts[index] = value
+        quote = _parse_one("sh600036", "~".join(parts))
+        self.assertEqual(quote["quote_time"], "20250102150000")
+        self.assertEqual(quote["change"], 1)
+        self.assertIsNone(_parse_one("sh600036", "bad"))
+
+    def test_core04_holdings_crud_valuation_and_duplicates(self):
+        stock = {"type": "stock", "code": "600036.SH", "shares": 100, "cost_price": 10}
+        item = self.call("POST", "/api/portfolio", json=stock)
+        self.call("POST", "/api/portfolio", 400, json={**stock, "code": "sh600036"})
+        self.call("POST", "/api/portfolio", 400, json={**stock, "code": " "})
+        self.call("POST", "/api/portfolio", json={"type": "fund", "code": "000001", "holding_amount": 800, "yield_rate": 0})
+        snapshot = self.call("GET", "/api/portfolio")
+        self.assertEqual(snapshot["summary"]["total_assets"], 2000)
+        self.assertEqual(snapshot["summary"]["total_profit"], 200)
+        self.assertEqual(self.holding("sh600036")["weight_pct"], 60)
+        self.assertEqual(self.holding("000001")["day_profit"], 16)
+        self.call("PUT", f"/api/portfolio/{item['id']}", json={"shares": 50})
+        self.assertEqual(self.holding("sh600036")["current_value"], 600)
+        self.call("DELETE", f"/api/portfolio/{item['id']}")
+        self.call("DELETE", f"/api/portfolio/{item['id']}", 404)
+        self.call("PUT", f"/api/portfolio/{item['id']}", 404, json={"shares": 1})
+
+    def test_core05_csv_utf8_gbk_update_and_export(self):
+        content = "type,code,name,holding_amount,yield_rate,shares,cost_price,buy_date\nfund,000001,测试基金,125,0,,,,\nstock,600036,银行,,,5,10,2025/01/02\n"
+        for encoding, expected in (("utf-8-sig", {"imported": 2, "updated": 0}), ("gb18030", {"imported": 0, "updated": 2})):
+            self.assertEqual(self.call("POST", "/api/portfolio/import",
+                files={"file": ("holdings.csv", content.encode(encoding), "text/csv")}), expected)
+        raw = self.client.get("/api/portfolio/export/csv")
+        self.assertEqual(raw.status_code, 200)
+        self.assertTrue(raw.content.startswith(b"\xef\xbb\xbf"))
+        exported = {row["code"]: row for row in csv.DictReader(io.StringIO(raw.content.decode("utf-8-sig")))}
+        self.assertEqual(exported["000001"]["name"], "测试基金")
+        self.assertEqual(exported["sh600036"]["buy_date"], "2025-01-02")
+
+    def test_core06_demo_idempotence_and_missing_quote_fallback(self):
+        self.assertEqual(self.call("POST", "/api/portfolio/demo")["added"], 6)
+        self.assertEqual(self.call("POST", "/api/portfolio/demo")["added"], 0)
+        row = self.holding("sz300750")
+        self.assertEqual(row["current_value"], row["cost_amount"])
+
+    def test_core07_transactions_stock_buy_sell_dividend_and_sync(self):
+        base = {"type": "stock", "code": "600036", "name": "测试银行", "action": "buy",
+                "date": "2025-01-02", "price": 10, "shares": 100, "amount": 1000, "fee": 10}
+        tx = self.call("POST", "/api/transactions", json=base)
+        self.assertFalse(tx["sync_portfolio"])
+        self.call("POST", f"/api/transactions/{tx['id']}/sync")
+        self.call("POST", f"/api/transactions/{tx['id']}/sync", 400)
+        self.assertEqual(self.holding("sh600036")["cost_price"], 10.1)
+        self.call("POST", "/api/transactions", json={**base, "price": 20, "sync_portfolio": True})
+        self.assertEqual(self.holding("sh600036")["cost_price"], 15.1)
+        self.call("POST", "/api/transactions", json={**base, "action": "sell", "shares": 50, "sync_portfolio": True})
+        self.assertEqual(self.holding("sh600036")["shares"], 150)
+        self.call("POST", "/api/transactions", json={**base, "action": "dividend", "amount": 160, "sync_portfolio": True})
+        self.assertEqual(self.holding("sh600036")["cost_price"], 14.1)
+        self.call("DELETE", f"/api/transactions/{tx['id']}")
+        self.call("DELETE", f"/api/transactions/{tx['id']}", 404)
+        self.call("POST", f"/api/transactions/{tx['id']}/sync", 404)
+
+    def test_core08_transactions_fund_and_filters(self):
+        base = {"type": "fund", "code": "000001", "name": "测试基金", "date": "2025-01-02",
+                "fee": 10, "sync_portfolio": True}
+        for action, amount, value in [("buy", 100, 90), ("buy", 50, 130), ("sell", 30, 100), ("dividend", 15, 100)]:
+            self.call("POST", "/api/transactions", json={**base, "action": action, "amount": amount})
+            self.assertEqual(self.holding("000001")["holding_amount"], value)
+        rows = self.call("GET", "/api/transactions?type=fund&action=buy&keyword=000001&start_date=2025-01-01&end_date=2025-01-03")
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(self.call("GET", "/api/transactions?start_date=2025-02-01"), [])
+        self.call("POST", "/api/transactions", 422, json={**base, "action": "buy", "date": "invalid"})
+
+    def test_core09_watch_search_analysis_add_and_delete(self):
+        with patch("routers.watchlist.search_stock", AsyncMock(return_value=[STOCK])), \
+             patch("routers.watchlist.search_fund", AsyncMock(return_value=[FUND])), \
+             patch("routers.watchlist.analyze_stock", AsyncMock(return_value={"kline": [{"close": 12}]})) as stock, \
+             patch("routers.watchlist.analyze_fund", AsyncMock(return_value={"fund": FUND})) as fund:
+            self.assertEqual(self.call("GET", "/api/watchlist/search?keyword=test")[0]["code"], "sh600036")
+            self.assertEqual(self.call("GET", "/api/watchlist/search?keyword=test&type=fund")[0]["code"], "000001")
+            row = self.call("POST", "/api/watchlist", json={"type": "stock", "code": "600036"})
+            self.call("POST", "/api/watchlist", 400, json={"type": "stock", "code": "sh600036"})
+            self.assertEqual(self.call("GET", "/api/watchlist")[0]["market"]["price"], 12)
+            self.assertEqual(self.call("GET", "/api/watchlist/stock/600036.SH/analysis?days=20")["kline"][0]["close"], 12)
+            stock.assert_awaited_once_with("sh600036", days=20)
+            self.call("GET", "/api/watchlist/stock/600036/analysis?days=19", 422)
+            self.call("GET", "/api/watchlist/stock/600036/analysis?days=201", 422)
+            stock.return_value = {}
+            self.call("GET", "/api/watchlist/stock/600036/analysis", 404)
+            self.assertEqual(self.call("GET", "/api/watchlist/fund/000001.of/analysis")["fund"], FUND)
+            fund.assert_awaited_once_with("000001")
+            self.call("DELETE", f"/api/watchlist/{row['id']}")
+            self.call("DELETE", f"/api/watchlist/{row['id']}", 404)
+
+    def test_core10_strategy_filters_daily_fallback_and_presets(self):
+        universe = [STOCK, {**STOCK, "code": "sh600000", "pe": 99, "roe": 2},
+                    {**STOCK, "code": "sz300750", "price": 0, "pe": 999}]
+        with patch("routers.strategy.get_eastmoney_stocks", AsyncMock(return_value=universe)) as east, \
+             patch("routers.strategy._fetch_pool", AsyncMock(return_value=[STOCK])):
+            result = self.call("GET", "/api/strategy/screen?pe_max=15&pb_max=2&roe_min=10&change_min=1&change_max=10&market_cap_min=200&market_cap_max=400&turnover_min=1&turnover_max=3")
+            self.assertEqual([s["code"] for s in result["stocks"]], ["sh600036"])
+            self.assertEqual(result["source"], "eastmoney")
+            recommendations = self.call("GET", "/api/strategy/daily")["recommendations"]
+            self.assertEqual(len(recommendations), 2)
+            self.assertGreaterEqual(recommendations[0]["quality_score"], recommendations[1]["quality_score"])
+            east.return_value = []
+            fallback = self.call("GET", "/api/strategy/screen?roe_min=90")
+            self.assertEqual((fallback["source"], fallback["total"]), ("tencent_pool", 1))
+        preset = self.call("POST", "/api/strategy/presets", json={"name": "测试策略", "settings": {"pe_max": 12}})
+        self.assertEqual(self.call("GET", "/api/strategy/presets")[0]["settings"], {"pe_max": 12})
+        self.call("POST", "/api/strategy/presets", 400, json={"name": " ", "settings": {}})
+        self.call("DELETE", f"/api/strategy/presets/{preset['id']}")
+        self.call("DELETE", f"/api/strategy/presets/{preset['id']}", 404)
+
+    def test_core11_stock_and_fund_analysis_compute_with_fixture_feeds(self):
+        bars = [{"date": f"2025-01-{i:02}", "open": i, "close": i, "volume": 100}
+                for i in range(1, 26)]
+        with patch("services.market.fetch_stock", AsyncMock(return_value=STOCK)), \
+             patch("services.market.get_stock_kline", AsyncMock(return_value=bars)) as kline:
+            result = asyncio.run(analyze_stock("600036", 20))
+            kline.assert_awaited_once_with("sh600036", 45)
+            self.assertEqual(len(result["kline"]), 20)
+            self.assertEqual([result[key][-1] for key in ("ma5", "ma10", "ma20")], [23, 20.5, 15.5])
+            self.assertTrue(0 <= result["score"] <= 100 and result["signals"])
+        history = [{"nav": float(n), "change_pct": 1.0} for n in range(1, 11)]
+        with patch("services.fund.fetch_fund", AsyncMock(return_value=FUND)), \
+             patch("services.fund.fetch_fund_history", AsyncMock(return_value=history)), \
+             patch("services.fund.fetch_fund_flow", AsyncMock(return_value={"flow": 1})):
+            result = asyncio.run(analyze_fund("000001.OF"))
+        self.assertEqual((result["code"], result["avg_nav_5d"], result["avg_nav_10d"]), ("000001", 3, 5.5))
+        self.assertEqual(result["flow"], {"flow": 1})
+        self.assertTrue(1 <= result["score"] <= 10 and result["suggestion"])
+
+    @unittest.expectedFailure
+    def test_def01_trade_action_must_be_valid(self):
+        self.call("POST", "/api/transactions", 422,
+                  json={"type": "stock", "code": "600036", "action": "invalid", "date": date.today().isoformat()})
+
+    @unittest.expectedFailure
+    def test_def02_holding_type_must_be_valid(self):
+        self.call("POST", "/api/portfolio", 422, json={"type": "invalid", "code": "123"})
+
+    @unittest.expectedFailure
+    def test_def03_oversell_must_not_mark_full_trade_synced(self):
+        base = {"type": "stock", "code": "600036", "date": "2025-01-02", "price": 10, "sync_portfolio": True}
+        self.call("POST", "/api/transactions", json={**base, "action": "buy", "shares": 10})
+        self.call("POST", "/api/transactions", 409, json={**base, "action": "sell", "shares": 20})
+
+    @unittest.expectedFailure
+    def test_def04_sync_failure_leaves_no_partial_transaction(self):
+        trade = {"type": "stock", "code": "600036", "date": "2025-01-02",
+                 "action": "buy", "shares": 10, "price": 10, "sync_portfolio": True}
+        with patch("routers.transactions._sync_to_portfolio", side_effect=RuntimeError("fixture")):
+            self.call("POST", "/api/transactions", 500, json=trade)
+        self.assertEqual(self.call("GET", "/api/transactions"), [])
+
+
+if __name__ == "__main__":
+    try:
+        unittest.main(verbosity=2)
+    finally:
+        DB.cleanup()
