@@ -178,6 +178,19 @@ class Browser(unittest.TestCase):
         self.page.get_by_role("button", name="记一笔", exact=False).first.click()
         expect(self.page.get_by_role("dialog", name="快捷交易 / 建仓入账")).to_be_visible()
 
+    def test_ui10_stock_sell_requires_positive_shares(self):
+        self.visit("/transactions", "交易流水")
+        self.page.get_by_role("button", name="记一笔", exact=False).first.click()
+        dialog = self.page.get_by_role("dialog", name="快捷交易 / 建仓入账")
+        dialog.locator(".ant-select").nth(1).click()
+        self.page.locator(".ant-select-dropdown:visible").get_by_text("卖出减仓", exact=True).click()
+        shares = dialog.locator('input[id$="shares"]')
+        expect(shares).to_have_attribute("aria-valuemin", "0.0001")
+        shares.fill("")
+        dialog.get_by_role("button", name=re.compile(r"确\s*定")).click()
+        expect(dialog.get_by_text("卖出股数必须大于 0", exact=True)).to_be_visible()
+        self.assertNotIn(("POST", "/api/transactions"), self.requests)
+
     def test_ui06_assistant_sign_in_and_sse(self):
         self.authenticated = False
         self.visit("/portfolio-assistant", "AI 持仓助手")

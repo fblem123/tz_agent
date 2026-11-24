@@ -5,16 +5,20 @@ import io
 import os
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
-from datetime import date
+from datetime import date, timedelta
+from threading import Barrier
 from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
+from sqlalchemy import inspect
 
 DB = tempfile.TemporaryDirectory()
-os.environ.update(DATABASE_URL=f"sqlite:///{DB.name}/core.db", RAG_DATABASE_URL="", REPORT_DATABASE_URL="")
-from database import SessionLocal  # noqa: E402
+os.environ.update(DATABASE_URL=os.environ.get("CORE_REGRESSION_DATABASE_URL") or f"sqlite:///{DB.name}/core.db", RAG_DATABASE_URL="", REPORT_DATABASE_URL="")
+from database import SessionLocal, engine  # noqa: E402
 from main import app  # noqa: E402
+from routers.transactions import _market_today, _sync_to_portfolio  # noqa: E402
 from models import Holding, StrategyPreset, Transaction, WatchItem  # noqa: E402
 from services.codes import normalize_fund_code, normalize_stock_code  # noqa: E402
 from services.fund import analyze_fund  # noqa: E402
@@ -28,6 +32,8 @@ FUND = {"code": "000001", "name": "测试基金", "nav": 1.1, "est_change_pct": 
 class Core(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        if os.environ.get("CORE_REGRESSION_DATABASE_URL") and inspect(engine).get_table_names():
+            raise RuntimeError("CORE_REGRESSION_DATABASE_URL must point to an empty disposable database")
         cls.resources = ExitStack()
         cls.client = cls.resources.enter_context(TestClient(app))
         for route in ("portfolio", "watchlist"):
@@ -118,7 +124,7 @@ class Core(unittest.TestCase):
 
     def test_core07_transactions_stock_buy_sell_dividend_and_sync(self):
         base = {"type": "stock", "code": "600036", "name": "测试银行", "action": "buy",
-                "date": "2025-01-02", "price": 10, "shares": 100, "amount": 1000, "fee": 10}
+                "date": _market_today().isoformat(), "price": 10, "shares": 100, "amount": 1000, "fee": 10}
         tx = self.call("POST", "/api/transactions", json=base)
         self.assertFalse(tx["sync_portfolio"])
         self.call("POST", f"/api/transactions/{tx['id']}/sync")
@@ -135,14 +141,15 @@ class Core(unittest.TestCase):
         self.call("POST", f"/api/transactions/{tx['id']}/sync", 404)
 
     def test_core08_transactions_fund_and_filters(self):
-        base = {"type": "fund", "code": "000001", "name": "测试基金", "date": "2025-01-02",
+        today = _market_today().isoformat()
+        base = {"type": "fund", "code": "000001", "name": "测试基金", "date": today,
                 "fee": 10, "sync_portfolio": True}
         for action, amount, value in [("buy", 100, 90), ("buy", 50, 130), ("sell", 30, 100), ("dividend", 15, 100)]:
             self.call("POST", "/api/transactions", json={**base, "action": action, "amount": amount})
             self.assertEqual(self.holding("000001")["holding_amount"], value)
-        rows = self.call("GET", "/api/transactions?type=fund&action=buy&keyword=000001&start_date=2025-01-01&end_date=2025-01-03")
+        rows = self.call("GET", f"/api/transactions?type=fund&action=buy&keyword=000001&start_date={today}&end_date={today}")
         self.assertEqual(len(rows), 2)
-        self.assertEqual(self.call("GET", "/api/transactions?start_date=2025-02-01"), [])
+        self.assertEqual(self.call("GET", f"/api/transactions?start_date={_market_today()+timedelta(days=1)}"), [])
         self.call("POST", "/api/transactions", 422, json={**base, "action": "buy", "date": "invalid"})
 
     def test_core09_watch_search_analysis_add_and_delete(self):
@@ -205,7 +212,6 @@ class Core(unittest.TestCase):
         self.assertEqual(result["flow"], {"flow": 1})
         self.assertTrue(1 <= result["score"] <= 10 and result["suggestion"])
 
-    @unittest.expectedFailure
     def test_def01_trade_action_must_be_valid(self):
         self.call("POST", "/api/transactions", 422,
                   json={"type": "stock", "code": "600036", "action": "invalid", "date": date.today().isoformat()})
@@ -214,23 +220,116 @@ class Core(unittest.TestCase):
     def test_def02_holding_type_must_be_valid(self):
         self.call("POST", "/api/portfolio", 422, json={"type": "invalid", "code": "123"})
 
-    @unittest.expectedFailure
     def test_def03_oversell_must_not_mark_full_trade_synced(self):
-        base = {"type": "stock", "code": "600036", "date": "2025-01-02", "price": 10, "sync_portfolio": True}
+        base = {"type": "stock", "code": "600036", "date": _market_today().isoformat(), "price": 10, "sync_portfolio": True}
         self.call("POST", "/api/transactions", json={**base, "action": "buy", "shares": 10})
-        self.call("POST", "/api/transactions", 409, json={**base, "action": "sell", "shares": 20})
+        error = self.call("POST", "/api/transactions", 409, json={**base, "action": "sell", "shares": 20})
+        self.assertIn("当前可卖 10 股，申请卖出 20 股", error["detail"])
+        self.assertEqual(self.holding("sh600036")["shares"], 10)
+        self.assertEqual(len(self.call("GET", "/api/transactions")), 1)
 
-    @unittest.expectedFailure
     def test_def04_sync_failure_leaves_no_partial_transaction(self):
         trade = {"type": "stock", "code": "600036", "date": "2025-01-02",
                  "action": "buy", "shares": 10, "price": 10, "sync_portfolio": True}
-        with patch("routers.transactions._sync_to_portfolio", side_effect=RuntimeError("fixture")):
+        def fail_after_writing(body, db):
+            _sync_to_portfolio(body, db)
+            db.flush()
+            raise RuntimeError("fixture")
+
+        with patch("routers.transactions._sync_to_portfolio", side_effect=fail_after_writing):
             self.call("POST", "/api/transactions", 500, json=trade)
         self.assertEqual(self.call("GET", "/api/transactions"), [])
+        self.assertEqual(self.call("GET", "/api/portfolio")["holdings"], [])
+
+    def sale(self, **changes):
+        return {"type": "stock", "code": "600036", "action": "sell", "price": 10, "shares": 8,
+                "date": _market_today().isoformat(), "sync_portfolio": True, **changes}
+
+    def seed_stock(self, shares=10):
+        self.call("POST", "/api/portfolio", json={"type": "stock", "code": "600036", "shares": shares})
+
+    def concurrent_calls(self, method, *requests):
+        start = Barrier(len(requests))
+
+        def send(request):
+            path, arguments = request
+            start.wait(timeout=5)
+            return self.client.request(method, path, **arguments)
+
+        with ThreadPoolExecutor(max_workers=len(requests)) as pool:
+            return list(pool.map(send, requests))
+
+    def test_sell01_concurrent_new_sells_keep_only_one_success(self):
+        self.seed_stock()
+        responses = self.concurrent_calls("POST",
+            ("/api/transactions", {"json": self.sale()}),
+            ("/api/transactions", {"json": self.sale(code="600036.SH")}),
+        )
+        self.assertEqual(sorted(r.status_code for r in responses), [200, 409], [r.text for r in responses])
+        rejected = next(r for r in responses if r.status_code == 409)
+        self.assertIn("当前可卖 2 股，申请卖出 8 股", rejected.json()["detail"])
+        self.assertEqual(self.holding("sh600036")["shares"], 2)
+        records = self.call("GET", "/api/transactions")
+        self.assertEqual([(row["shares"], row["sync_portfolio"]) for row in records], [(8, True)])
+
+    def test_sell02_repeated_and_competing_manual_sync(self):
+        self.seed_stock()
+        first = self.call("POST", "/api/transactions", json=self.sale(sync_portfolio=False))
+        second = self.call("POST", "/api/transactions", json=self.sale(sync_portfolio=False))
+        self.assertFalse(first["sync_portfolio"])
+        responses = self.concurrent_calls("POST",
+            (f"/api/transactions/{first['id']}/sync", {}),
+            (f"/api/transactions/{second['id']}/sync", {}),
+        )
+        self.assertEqual(sorted(r.status_code for r in responses), [200, 409])
+        rows = self.call("GET", "/api/transactions")
+        self.assertEqual(sum(row["sync_portfolio"] for row in rows), 1)
+        winner = next(row for row in rows if row["sync_portfolio"])
+        self.call("POST", f"/api/transactions/{winner['id']}/sync", 400)
+        self.assertEqual(self.holding("sh600036")["shares"], 2)
+
+    def test_sell06_same_transaction_cannot_sync_twice_concurrently(self):
+        self.seed_stock(20)
+        entry = self.call("POST", "/api/transactions", json=self.sale(sync_portfolio=False))
+        path = f"/api/transactions/{entry['id']}/sync"
+        responses = self.concurrent_calls("POST", (path, {}), (path, {}))
+        self.assertEqual(sorted(response.status_code for response in responses), [200, 400])
+        self.assertEqual(self.holding("sh600036")["shares"], 12)
+
+    def test_sell03_historical_sale_is_ledger_only(self):
+        self.seed_stock()
+        trade = self.sale(date=(_market_today()-timedelta(days=1)).isoformat())
+        result = self.call("POST", "/api/transactions", 409, json=trade)
+        self.assertIn("历史持仓无法核验", result["detail"])
+        self.assertEqual(self.call("GET", "/api/transactions"), [])
+        entry = self.call("POST", "/api/transactions", json={**trade, "sync_portfolio": False})
+        self.call("POST", f"/api/transactions/{entry['id']}/sync", 409)
+        self.assertFalse(self.call("GET", "/api/transactions")[0]["sync_portfolio"])
+        self.assertEqual(self.holding("sh600036")["shares"], 10)
+
+    def test_sell04_non_positive_precision_and_missing_holding(self):
+        self.seed_stock()
+        for shares in (0, -1, 0.12345):
+            self.call("POST", "/api/transactions", 422, json=self.sale(shares=shares, amount=80))
+        self.call("POST", "/api/transactions", 409, json=self.sale(code="600900"))
+        self.call("POST", "/api/transactions", 409, json=self.sale(shares=20, sync_portfolio=False))
+        self.assertEqual(self.call("GET", "/api/transactions"), [])
+        sold = self.call("POST", "/api/transactions", json=self.sale(shares=10))
+        self.assertTrue(sold["sync_portfolio"])
+        self.assertEqual(self.holding("sh600036")["shares"], 0)
+
+    def test_sell05_fund_oversell_and_exact_sale(self):
+        self.call("POST", "/api/portfolio", json={"type": "fund", "code": "000001", "holding_amount": 10})
+        trade = self.sale(type="fund", code="000001", amount=20, shares=None)
+        self.call("POST", "/api/transactions", 409, json=trade)
+        self.assertEqual(self.holding("000001")["holding_amount"], 10)
+        self.call("POST", "/api/transactions", json={**trade, "amount": 10})
+        self.assertEqual(self.holding("000001")["holding_amount"], 0)
 
 
 if __name__ == "__main__":
     try:
         unittest.main(verbosity=2)
     finally:
+        engine.dispose()
         DB.cleanup()
