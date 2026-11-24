@@ -17,7 +17,7 @@
 ```powershell
 python -m venv backend/.venv
 backend\.venv\Scripts\pip install -r backend/requirements.txt
-backend\.venv\Scripts\uvicorn main:app --app-dir backend --reload --reload-dir backend --host 127.0.0.1 --port 8000
+backend\.venv\Scripts\uvicorn main:app --app-dir backend --reload --reload-dir backend --host 127.0.0.1 --port 8000 --no-access-log
 ```
 
 ### 2. 启动前端（React + Vite · 端口 5173）
@@ -36,3 +36,7 @@ docker compose up -d --build
 ```
 
 部署后访问 `http://localhost:3000`。
+
+## 日志、预算及备份
+
+API 返回可关联的 `X-Request-ID`，内部指标使用独立 Bearer 令牌。模型用量保存到 PostgreSQL，费用以供应商实际返回字段为准；未确认费用继续占用其预留额度。Langfuse 可选，只接收元数据。配置见 [.env.observability.example](.env.observability.example)。部署、预算、备份恢复和回滚步骤见 [部署说明](docs/observability-deployment.md)。

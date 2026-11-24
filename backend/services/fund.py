@@ -8,6 +8,7 @@ from typing import Dict, List, Optional
 
 import aiohttp
 
+from services.observability import event
 from services.codes import normalize_fund_code
 from services.http_client import TTLCache, get_http_session
 
@@ -76,7 +77,7 @@ async def fetch_fund(code: str) -> Optional[Dict]:
         _fund_cache.set(f"f:{norm}", data)
         return data
     except Exception as e:
-        print(f"[fund] fetch error {norm}: {e}")
+        event("fund_upstream_error", error_type=type(e).__name__)
         return None
 
 
@@ -128,7 +129,7 @@ async def search_fund(keyword: str) -> List[Dict]:
             if item.get("CODE") and item.get("NAME")
         ]
     except Exception as e:
-        print(f"[fund] search error: {e}")
+        event("fund_upstream_error", error_type=type(e).__name__)
         return []
 
 
@@ -180,7 +181,7 @@ async def fetch_fund_history(code: str, page_size: int = 20) -> List[Dict]:
         _history_cache.set(cache_key, history)
         return history
     except Exception as e:
-        print(f"[fund] history error {norm}: {e}")
+        event("fund_upstream_error", error_type=type(e).__name__)
         return []
 
 
@@ -220,7 +221,7 @@ async def fetch_fund_flow(code: str) -> Dict:
             "date": body.get("FSRQ"),
         }
     except Exception as e:
-        print(f"[fund] flow error {norm}: {e}")
+        event("fund_upstream_error", error_type=type(e).__name__)
         return {}
 
 

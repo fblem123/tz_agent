@@ -6,3 +6,5 @@ python-multipart==0.0.6
 openpyxl==3.1.2
 pydantic==2.5.2
 chardet==5.2.0
+psycopg[binary]==3.2.13
+prometheus-client==0.23.1

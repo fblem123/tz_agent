@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional
 
 import aiohttp
 
+from services.observability import event
 from services.codes import normalize_stock_code
 from services.http_client import TTLCache, get_http_session
 
@@ -112,7 +113,7 @@ async def fetch_stocks(codes: List[str]) -> Dict[str, Dict]:
                 break
             except Exception as e:
                 if attempt == 1:
-                    print(f"[market] fetch error {batch[:3]}...: {e}")
+                    event("market_upstream_error", error_type=type(e).__name__)
         if raw is None:
             continue
         text = raw.decode("gbk", errors="replace")
@@ -187,7 +188,7 @@ async def search_stock(keyword: str) -> List[Dict]:
             results.append({"code": full_code, "name": name})
         return results
     except Exception as e:
-        print(f"[market] search error: {e}")
+        event("market_upstream_error", error_type=type(e).__name__)
         return []
 
 
@@ -244,7 +245,7 @@ async def get_stock_kline(code: str, days: int = 65) -> List[Dict]:
         _kline_cache.set(cache_key, result)
         return result
     except Exception as e:
-        print(f"[market] kline error {norm}: {e}")
+        event("market_upstream_error", error_type=type(e).__name__)
         return []
 
 
@@ -502,7 +503,7 @@ async def get_eastmoney_stocks(
             if items:
                 _screen_cache.set(cache_key, items)
         except Exception as e:
-            print(f"[market] eastmoney clist fallback trigger: {e}")
+            event("market_upstream_error", error_type=type(e).__name__)
             return []
 
     result = []

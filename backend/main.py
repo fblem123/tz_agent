@@ -3,21 +3,27 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 from database import init_db
-from routers import portfolio, strategy, transactions, watchlist
+from routers import internal_telemetry, portfolio, strategy, transactions, watchlist
 from services.codes import normalize_fund_code, normalize_stock_code
 from services.fund import fetch_fund
 from services.http_client import close_http_client, init_http_client
 from services.market import fetch_market_indices, fetch_stock
+from services.model_usage import UsageStore
+from services.observability import RequestTelemetry
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
     await init_http_client()
+    telemetry = UsageStore.load()
+    app.state.model_usage = telemetry
     try:
         yield
     finally:
         await close_http_client()
+        if telemetry:
+            await telemetry.db.dispose()
 
 
 app = FastAPI(title="智仓 Pro · 投资决策平台 API", version="2.0.0", lifespan=lifespan)
@@ -29,6 +35,9 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.add_middleware(RequestTelemetry)
+
+app.include_router(internal_telemetry.router)
 app.include_router(portfolio.router)
 app.include_router(transactions.router)
 app.include_router(strategy.router)
