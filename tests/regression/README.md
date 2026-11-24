@@ -38,3 +38,11 @@ PostgreSQL 复测请向 `CORE_REGRESSION_DATABASE_URL` 提供一个全新且空�
 浏览器在同一打开的交易表单中保存首次已发送的内容和请求编号，手工更改表单或另开一笔交易时生成新编号。手动同步在同一页面内按流水保存编号。刷新页面不会恢复未确认的前端请求状态。外部调用方应自行持久化编号，确保跨进程重试仍能重放。
 
 回归用例覆盖同编号并发、异内容冲突、不同编号的相同交易、账户主键隔离、持仓和流水写入后异常回滚、删流水后重放，以及浏览器收到网络错误后复用请求编号。正文见 `transaction-idempotency-report.txt`。
+
+## 交易方向与字段校验
+
+创建、编辑和批量导入共用交易模型。方向只能为 `buy`（买入）、`sell`（卖出）、`dividend`（现金分红）。股票买卖需要正股数和正单价，股数最多四位小数。基金账本按金额维护，基金买卖需要正金额、最多两位小数，提供的份额或净值也必须为正。费用不得为负。现金分红须有正分红金额，费用不得超过分红金额，不要求股数和单价。
+
+`PUT /api/transactions/{id}` 用同一交易模型完整替换未同步流水，传入 `sync_portfolio: true` 可在同一事务更新持仓；已同步流水返回 409。`POST /api/transactions/import` 接收 JSON `{"transactions":[...]}`，每批 1–100 笔，默认仅记流水，整批校验及提交。两者都需要 `Idempotency-Key`。批量请求按输入顺序执行。
+
+新表带方向 CHECK。旧 SQLite 表启动时增量安装写入触发器，旧 PostgreSQL 表增量增加 CHECK NOT VALID，旧记录仍可查阅并通过编辑未同步流水纠正。部署前可用 `SELECT id, action FROM transactions WHERE action NOT IN ('buy','sell','dividend');` 盘点旧记录。无需在升级时自动更改记录；回滚应用保留约束，避免非法方向重新写入。

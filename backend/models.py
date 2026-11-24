@@ -1,6 +1,7 @@
-from sqlalchemy import Column, Integer, String, Float, Date, DateTime, JSON, Text
+from sqlalchemy import Column, Integer, String, Float, Date, DateTime, JSON, Text, CheckConstraint
 from sqlalchemy.sql import func
 from database import Base
+from services.transaction_rules import ACTION_CONSTRAINT, ALLOWED_ACTIONS
 
 
 class Holding(Base):
@@ -23,6 +24,7 @@ class Holding(Base):
 
 class Transaction(Base):
     __tablename__ = "transactions"
+    __table_args__ = (CheckConstraint(f"action IN ({ALLOWED_ACTIONS})", name=ACTION_CONSTRAINT),)
 
     id = Column(Integer, primary_key=True, index=True)
     type = Column(String(10), nullable=False)    # 'stock' | 'fund'

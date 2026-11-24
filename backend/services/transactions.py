@@ -1,12 +1,11 @@
 import hashlib
 import json
 from contextlib import contextmanager
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP, localcontext
-from typing import Literal, Optional
 
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import ValidationError
 from sqlalchemy import func, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -15,22 +14,7 @@ from sqlalchemy.orm import Session
 
 from models import Holding, Transaction, TransactionRequest
 from services.codes import normalize_asset_code
-
-class TransactionCreate(BaseModel):
-    model_config = ConfigDict(allow_inf_nan=False)
-
-    type: Literal["stock", "fund"]
-    code: str
-    name: Optional[str] = None
-    action: Literal["buy", "sell", "dividend"]
-    amount: Optional[float] = None
-    price: Optional[float] = None
-    shares: Optional[float] = None
-    fee: Optional[float] = 0
-    date: date
-    notes: Optional[str] = None
-    sync_portfolio: Optional[bool] = False
-
+from services.transaction_rules import TradeAction, TransactionCreate
 
 SHARE_UNIT = Decimal("0.0001")
 MONEY_UNIT = Decimal("0.01")
@@ -68,13 +52,8 @@ def _number(value):
 def _sell_quantity(body: TransactionCreate):
     if body.type == "fund":
         quantity, unit = _number(body.amount), MONEY_UNIT
-    elif body.shares is not None:
-        quantity, unit = _number(body.shares), SHARE_UNIT
-    elif body.price and body.price > 0:
-        unit = SHARE_UNIT
-        quantity = _rounded(_number(body.amount) / _number(body.price), unit)
     else:
-        quantity, unit = Decimal(0), SHARE_UNIT
+        quantity, unit = _number(body.shares), SHARE_UNIT
 
     label = "卖出金额" if body.type == "fund" else "卖出股数"
     if quantity <= 0:
@@ -90,12 +69,16 @@ def _sell_quantity(body: TransactionCreate):
     return quantity
 
 
-def _lock_holding(body: TransactionCreate, db: Session):
-    norm = body.code
+def _lock_asset(db, asset_type, code):
     if db.get_bind().dialect.name == "postgresql":
         # Serialize trades even when the first buy has not created a holding row yet.
         db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:asset, 0))"),
-                   {"asset": f"investment-trade:{body.type}:{norm}"})
+                   {"asset": f"investment-trade:{asset_type}:{code}"})
+
+
+def _lock_holding(body: TransactionCreate, db: Session):
+    norm = body.code
+    _lock_asset(db, body.type, norm)
     aliases = {norm.lower()}
     if body.type == "fund":
         aliases.add(f"{norm.lower()}.of")
@@ -162,25 +145,62 @@ def _execute(db, request_id, content, apply):
         return result
 
 
+def _transaction_fields(body):
+    return body.model_dump(mode="json", exclude={"sync_portfolio"}) | {"date": body.date}
+
+
+def _check_or_sync_trade(db, body):
+    if body.sync_portfolio:
+        _sync_to_portfolio(body, db)
+    elif body.action == TradeAction.SELL and body.date == _market_today():
+        _remaining_after_sell(body, _lock_holding(body, db), _sell_quantity(body))
+
+
+def _write_new_trade(db, body):
+    _check_or_sync_trade(db, body)
+    row = Transaction(**_transaction_fields(body), sync_portfolio=int(body.sync_portfolio))
+    db.add(row)
+    db.flush()
+    return trade_result(row)
+
+
 def create_transaction(db: Session, body: TransactionCreate, request_id):
     body = _normalize(body)
-    quantity = _sell_quantity(body) if body.action == "sell" else None
+    return _execute(db, request_id, {"operation": "create", "trade": body.model_dump(mode="json")},
+                    lambda: _write_new_trade(db, body))
+
+
+def edit_transaction(db: Session, tid: int, body: TransactionCreate, request_id):
+    body = _normalize(body)
 
     def apply():
-        if body.sync_portfolio:
-            _sync_to_portfolio(body, db)
-        elif quantity is not None and body.date == _market_today():
-            _remaining_after_sell(body, _lock_holding(body, db), quantity)
-        transaction = Transaction(
-            **body.model_dump(exclude={"sync_portfolio", "shares"}),
-            shares=float(quantity) if quantity is not None and body.type == "stock" else body.shares,
-            sync_portfolio=int(body.sync_portfolio),
-        )
-        db.add(transaction)
+        row = _lock_transaction(db, tid)
+        if row.sync_portfolio:
+            raise HTTPException(409, "已同步流水不可编辑，避免持仓与流水不一致。")
+        _check_or_sync_trade(db, body)
+        for field, value in _transaction_fields(body).items():
+            setattr(row, field, value)
+        row.sync_portfolio = int(body.sync_portfolio)
         db.flush()
-        return trade_result(transaction)
+        return trade_result(row)
 
-    return _execute(db, request_id, {"operation": "create", "trade": body.model_dump(mode="json")}, apply)
+    return _execute(db, request_id, {"operation": "edit", "transaction_id": tid,
+                                    "trade": body.model_dump(mode="json")}, apply)
+
+
+def import_transactions(db: Session, items: list[TransactionCreate], request_id):
+    trades = [_normalize(body) for body in items]
+
+    def apply():
+        locked_assets = {(trade.type, trade.code) for trade in trades
+                         if trade.sync_portfolio or (trade.action == TradeAction.SELL and trade.date == _market_today())}
+        for asset_type, code in sorted(locked_assets):
+            _lock_asset(db, asset_type, code)
+        return {"transactions": [_write_new_trade(db, trade) for trade in trades]}
+
+    return _execute(db, request_id, {"operation": "import", "trades": [
+        trade.model_dump(mode="json") for trade in trades
+    ]}, apply)
 
 
 def _normalize(body):
@@ -211,10 +231,10 @@ def sync_transaction(db: Session, tid: int, request_id):
         try:
             body = _normalize(TransactionCreate.model_validate(transaction, from_attributes=True))
         except ValidationError:
-            raise HTTPException(422, "旧流水含无效的交易类型或数值，请核对后重新录入。") from None
+            raise HTTPException(422, "旧流水含无效的交易类型或数值，请核对并编辑后重试。") from None
         _sync_to_portfolio(body, db)
         transaction.code = body.code
-        if body.type == "stock" and body.action == "sell":
+        if body.type == "stock" and body.action == TradeAction.SELL:
             transaction.shares = float(_sell_quantity(body))
         transaction.sync_portfolio = 1
         return {"ok": True}
@@ -224,7 +244,7 @@ def sync_transaction(db: Session, tid: int, request_id):
 
 def _sync_to_portfolio(body: TransactionCreate, db: Session):
     norm_code = body.code
-    if body.action == "sell":
+    if body.action == TradeAction.SELL:
         quantity = _sell_quantity(body)
         if body.date != _market_today():
             raise HTTPException(409, "卖出同步仅支持北京时间当日交易。历史持仓无法核验，可仅记录流水。")
@@ -240,18 +260,18 @@ def _sync_to_portfolio(body: TransactionCreate, db: Session):
         return
 
     holding = _lock_holding(body, db)
-    if body.action == "dividend" and not holding:
+    if body.action == TradeAction.DIVIDEND and not holding:
         raise HTTPException(409, "该标的没有持仓，无法同步分红。")
     if holding:
         holding.code = norm_code
 
     fee = float(body.fee or 0.0)
     amt = float(body.amount or 0.0)
-    if body.type == "fund" and body.action == "buy" and amt <= 0:
+    if body.type == "fund" and body.action == TradeAction.BUY and amt <= 0:
         raise HTTPException(422, "买入金额必须大于 0。")
 
     if body.type == "fund":
-        if body.action == "buy":
+        if body.action == TradeAction.BUY:
             if holding:
                 old_amt = float(holding.holding_amount or 0.0)
                 old_rate = float(holding.yield_rate or 0.0)
@@ -275,7 +295,7 @@ def _sync_to_portfolio(body: TransactionCreate, db: Session):
                     yield_rate=init_rate,
                 )
                 db.add(h)
-        elif body.action == "dividend" and holding:
+        elif body.action == TradeAction.DIVIDEND and holding:
             # 现金分红摊薄持仓成本，提高持有收益率展示准确性
             old_amt = float(holding.holding_amount or 0.0)
             old_rate = float(holding.yield_rate or 0.0)
@@ -286,8 +306,8 @@ def _sync_to_portfolio(body: TransactionCreate, db: Session):
 
     elif body.type == "stock":
         price = float(body.price or 0.0)
-        shares = float(body.shares if body.shares is not None else (amt / price if price > 0 else 0.0))
-        if body.action == "buy":
+        shares = float(body.shares or 0.0)
+        if body.action == TradeAction.BUY:
             if not Decimal(str(shares)).is_finite() or round(shares, 4) <= 0:
                 raise HTTPException(422, "买入股数必须大于 0。")
             if holding:
@@ -313,7 +333,7 @@ def _sync_to_portfolio(body: TransactionCreate, db: Session):
                     buy_date=body.date,
                 )
                 db.add(h)
-        elif body.action == "dividend" and holding:
+        elif body.action == TradeAction.DIVIDEND and holding:
             cur_shares = float(holding.shares or 0.0)
             if cur_shares > 0:
                 per_share_div = max(0.0, amt - fee) / cur_shares

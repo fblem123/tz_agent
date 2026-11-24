@@ -91,6 +91,10 @@ class Browser(unittest.TestCase):
             "/api/assistant/reports": {"enabled": True, "runs": []},
             f"/api/assistant/reports/{RUN}": self.run_data(),
         }
+        if path == "/api/transactions/1" and method == "PUT":
+            return route.fulfill(json={**STOCK, **request.post_data_json, "sync_portfolio": False})
+        if path == "/api/transactions/import" and method == "POST":
+            return route.fulfill(json={"transactions": request.post_data_json["transactions"]})
         if path == "/api/transactions" and method == "POST":
             self.trade_keys.append(request.headers.get("idempotency-key"))
             self.trade_payloads.append(request.post_data_json)
@@ -239,6 +243,30 @@ class Browser(unittest.TestCase):
         self.assertEqual(len(self.sync_keys), 2)
         self.assertIsNotNone(self.sync_keys[0])
         self.assertEqual(self.sync_keys[0], self.sync_keys[1])
+
+    def test_ui13_edit_dividend_and_import_batch(self):
+        self.visit("/transactions", "交易流水")
+        self.page.get_by_role("button", name=re.compile(r"编\s*辑")).click()
+        dialog = self.page.get_by_role("dialog", name="编辑交易流水")
+        dialog.locator(".ant-select").nth(1).click()
+        self.page.locator(".ant-select-dropdown:visible").get_by_text("现金分红", exact=True).click()
+        expect(dialog.locator('input[id$="shares"]')).not_to_be_visible()
+        dialog.locator('input[id$="amount"]').fill("25")
+        with self.page.expect_request(lambda req: req.method == "PUT" and req.url.endswith("/api/transactions/1")) as edited:
+            dialog.get_by_role("button", name=re.compile(r"确\s*定")).click()
+        self.assertEqual(edited.value.post_data_json["action"], "dividend")
+        self.assertNotIn("shares", edited.value.post_data_json)
+        expect(dialog).not_to_be_visible()
+
+        self.page.get_by_role("button", name="批量导入").click()
+        dialog = self.page.get_by_role("dialog", name="批量导入交易")
+        payload = [{"type": "fund", "code": "000001", "action": "buy", "amount": 20, "date": "2025-01-02"}]
+        dialog.get_by_label("交易 JSON 数组").fill(json.dumps(payload))
+        with self.page.expect_request("**/api/transactions/import") as imported:
+            dialog.get_by_role("button", name=re.compile(r"^导\s*入$")).click()
+        self.assertEqual(imported.value.post_data_json, {"transactions": payload})
+        self.assertTrue(imported.value.headers.get("idempotency-key"))
+        expect(self.page.get_by_text("已导入 1 笔交易")).to_be_visible()
 
     def test_ui06_assistant_sign_in_and_sse(self):
         self.authenticated = False

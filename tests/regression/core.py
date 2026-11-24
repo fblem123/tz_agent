@@ -13,11 +13,12 @@ from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
-from sqlalchemy import inspect
+from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.exc import IntegrityError
 
 DB = tempfile.TemporaryDirectory()
 os.environ.update(DATABASE_URL=os.environ.get("CORE_REGRESSION_DATABASE_URL") or f"sqlite:///{DB.name}/core.db", RAG_DATABASE_URL="", REPORT_DATABASE_URL="")
-from database import SessionLocal, engine  # noqa: E402
+from database import SessionLocal, engine, init_db  # noqa: E402
 from main import app  # noqa: E402
 from services.transactions import _market_today, _sync_to_portfolio  # noqa: E402
 from models import Holding, StrategyPreset, Transaction, TransactionRequest, WatchItem  # noqa: E402
@@ -51,7 +52,7 @@ class Core(unittest.TestCase):
             db.commit()
 
     def request(self, method, url, **kwargs):
-        if method == "POST" and url.startswith("/api/transactions") and "headers" not in kwargs:
+        if method in ("POST", "PUT") and url.startswith("/api/transactions") and "headers" not in kwargs:
             kwargs["headers"] = {"Idempotency-Key": str(uuid4())}
         return self.client.request(method, url, **kwargs)
 
@@ -401,6 +402,80 @@ class Core(unittest.TestCase):
         self.assertTrue(result["sync_portfolio"])
         with SessionLocal() as db:
             self.assertEqual(db.query(TransactionRequest).filter_by(request_id=request_id).count(), 2)
+
+    def test_rules01_required_fields_per_action(self):
+        stock = {**self.sale(), "sync_portfolio": False}
+        for invalid in ({"action": None}, {"action": "buying"}, {"shares": None}, {"shares": 0},
+                        {"price": None}, {"price": -1}, {"fee": -1}, {"shares": True}):
+            self.call("POST", "/api/transactions", 422, json={**stock, **invalid})
+        omitted = dict(stock)
+        del omitted["action"]
+        self.call("POST", "/api/transactions", 422, json=omitted)
+        dividend = {**stock, "action": "dividend", "price": None, "shares": None, "amount": 25}
+        self.call("POST", "/api/transactions", 422, json={**dividend, "amount": 0})
+        self.call("POST", "/api/transactions", 422, json={**dividend, "fee": 26})
+        result = self.call("POST", "/api/transactions", json=dividend)
+        self.assertEqual((result["action"], result["shares"], result["amount"]), ("dividend", None, 25))
+        self.call("POST", "/api/transactions", json={**dividend, "shares": 0, "price": 0})
+        fund = {**stock, "type": "fund", "code": "000001", "action": "buy", "price": None, "shares": None}
+        self.call("POST", "/api/transactions", 422, json=fund)
+        self.call("POST", "/api/transactions", json={**fund, "amount": 100})
+
+    def test_rules02_edit_validates_same_rules_and_protects_synced_record(self):
+        self.seed_stock()
+        unsynced = self.call("POST", "/api/transactions", json=self.sale(sync_portfolio=False))
+        path = f"/api/transactions/{unsynced['id']}"
+        self.call("PUT", path, 422, json=self.sale(action="unknown"))
+        self.call("PUT", path, 422, json=self.sale(price=None))
+        self.assertEqual(self.call("GET", "/api/transactions")[0], unsynced)
+        headers = {"Idempotency-Key": str(uuid4())}
+        edited = self.call("PUT", path, headers=headers, json=self.sale(shares=3))
+        self.assertEqual((edited["shares"], edited["sync_portfolio"]), (3, True))
+        self.assertEqual(self.call("PUT", path, headers=headers, json=self.sale(shares=3)), edited)
+        self.call("PUT", path, 409, json=self.sale(shares=1))
+        self.assertEqual(self.holding("sh600036")["shares"], 7)
+
+    def test_rules03_import_rejects_invalid_batch_and_rolls_back_late_failure(self):
+        self.seed_stock()
+        path = "/api/transactions/import"
+        invalid = self.call("POST", path, 422, json={"transactions": [self.sale(), self.sale(action="unknown")]})
+        self.assertEqual(invalid["detail"][0]["loc"][-2:], [1, "action"])
+        self.call("POST", path, 409, json={"transactions": [self.sale(shares=8), self.sale(shares=8)]})
+        self.assertEqual(self.holding("sh600036")["shares"], 10)
+        self.assertEqual(self.call("GET", "/api/transactions"), [])
+        headers = {"Idempotency-Key": str(uuid4())}
+        body = {"transactions": [self.sale(shares=6), self.sale(shares=4)]}
+        result = self.call("POST", path, headers=headers, json=body)
+        self.assertEqual(len(result["transactions"]), 2)
+        self.assertEqual(self.call("POST", path, headers=headers, json=body), result)
+        self.assertEqual(self.holding("sh600036")["shares"], 0)
+
+    def test_rules04_constraints_reject_insert_and_update_outside_api(self):
+        with self.assertRaises(IntegrityError), SessionLocal.begin() as db:
+            db.execute(text("INSERT INTO transactions(type, code, action, date) VALUES ('stock', 'a', 'invalid', '2025-01-01')"))
+        entry = self.call("POST", "/api/transactions", json=self.sale(action="buy", sync_portfolio=False))
+        with self.assertRaises(IntegrityError), SessionLocal.begin() as db:
+            db.execute(text("UPDATE transactions SET action = 'invalid' WHERE id = :id"), {"id": entry["id"]})
+        self.assertEqual(self.call("GET", "/api/transactions")[0]["action"], "buy")
+
+    def test_rules05_startup_protects_legacy_table_without_rewriting_rows(self):
+        with tempfile.TemporaryDirectory() as path:
+            legacy = create_engine(f"sqlite:///{path}/legacy.db")
+            try:
+                with legacy.begin() as conn:
+                    conn.exec_driver_sql("CREATE TABLE transactions (id INTEGER PRIMARY KEY, action TEXT NOT NULL)")
+                    conn.exec_driver_sql("INSERT INTO transactions VALUES (1, 'legacy')")
+                with patch("database.engine", legacy):
+                    init_db()
+                    init_db()
+                with self.assertRaises(IntegrityError), legacy.begin() as conn:
+                    conn.exec_driver_sql("INSERT INTO transactions VALUES (2, 'invalid')")
+                with legacy.begin() as conn:
+                    self.assertEqual(conn.exec_driver_sql("SELECT action FROM transactions").scalar_one(), "legacy")
+                    conn.exec_driver_sql("UPDATE transactions SET action = 'dividend' WHERE id = 1")
+                    self.assertEqual(conn.exec_driver_sql("SELECT action FROM transactions").scalar_one(), "dividend")
+            finally:
+                legacy.dispose()
 
 
 if __name__ == "__main__":
