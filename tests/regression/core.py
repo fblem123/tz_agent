@@ -13,14 +13,14 @@ from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.exc import IntegrityError
 
 DB = tempfile.TemporaryDirectory()
 os.environ.update(DATABASE_URL=os.environ.get("CORE_REGRESSION_DATABASE_URL") or f"sqlite:///{DB.name}/core.db", RAG_DATABASE_URL="", REPORT_DATABASE_URL="")
 from database import SessionLocal, engine, init_db  # noqa: E402
 from main import app  # noqa: E402
-from services.transactions import _market_today, _sync_to_portfolio  # noqa: E402
+from services.transactions import ACCOUNT_ID, _market_today, _sync_to_portfolio  # noqa: E402
 from models import Holding, StrategyPreset, Transaction, TransactionRequest, WatchItem  # noqa: E402
 from services.codes import normalize_fund_code, normalize_stock_code  # noqa: E402
 from services.valuation import CHINA_TIME  # noqa: E402
@@ -231,11 +231,12 @@ class Core(unittest.TestCase):
 
     def test_def03_oversell_must_not_mark_full_trade_synced(self):
         base = {"type": "stock", "code": "600036", "date": _market_today().isoformat(), "price": 10, "sync_portfolio": True}
-        self.call("POST", "/api/transactions", json={**base, "action": "buy", "shares": 10})
+        original = self.call("POST", "/api/transactions", json={**base, "action": "buy", "shares": 10})
+        holding = self.holding("sh600036")
         error = self.call("POST", "/api/transactions", 409, json={**base, "action": "sell", "shares": 20})
         self.assertIn("当前可卖 10 股，申请卖出 20 股", error["detail"])
-        self.assertEqual(self.holding("sh600036")["shares"], 10)
-        self.assertEqual(len(self.call("GET", "/api/transactions")), 1)
+        self.assertEqual(self.holding("sh600036"), holding)
+        self.assertEqual(self.call("GET", "/api/transactions"), [original])
 
     def test_def04_sync_failure_leaves_no_partial_transaction(self):
         trade = {"type": "stock", "code": "600036", "date": "2025-01-02",
@@ -304,6 +305,34 @@ class Core(unittest.TestCase):
         responses = self.concurrent_calls("POST", (path, {}), (path, {}))
         self.assertEqual(sorted(response.status_code for response in responses), [200, 400])
         self.assertEqual(self.holding("sh600036")["shares"], 12)
+
+    def test_sell07_manual_sync_failure_rolls_back_synced_flag(self):
+        self.seed_stock()
+        entry = self.call("POST", "/api/transactions", json=self.sale(sync_portfolio=False))
+        path = f"/api/transactions/{entry['id']}/sync"
+        headers = {"Idempotency-Key": str(uuid4())}
+        reached_flush = []
+
+        def fail_after_sync_flush(db, _flush_context):
+            if any(isinstance(row, Transaction) and row.id == entry["id"] and row.sync_portfolio
+                   for row in db.dirty):
+                reached_flush.append(True)
+                raise RuntimeError("fixture: manual sync failed after SQL flush")
+
+        event.listen(SessionLocal.class_, "after_flush", fail_after_sync_flush)
+        try:
+            self.call("POST", path, 500, headers=headers)
+        finally:
+            event.remove(SessionLocal.class_, "after_flush", fail_after_sync_flush)
+        self.assertEqual(reached_flush, [True])
+        self.assertEqual(self.call("GET", "/api/transactions"), [entry])
+        self.assertEqual(self.holding("sh600036")["shares"], 10)
+        with SessionLocal() as db:
+            self.assertIsNone(db.get(TransactionRequest, (ACCOUNT_ID, headers["Idempotency-Key"])))
+        self.call("POST", path, headers=headers)
+        records = self.call("GET", "/api/transactions")
+        self.assertEqual([(row["id"], row["sync_portfolio"]) for row in records], [(entry["id"], True)])
+        self.assertEqual(self.holding("sh600036")["shares"], 2)
 
     def test_sell03_historical_sale_is_ledger_only(self):
         self.seed_stock()
