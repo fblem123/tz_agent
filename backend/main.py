@@ -1,9 +1,12 @@
 from contextlib import asynccontextmanager
+import aiohttp
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 from database import init_db
-from routers import internal_telemetry, portfolio, strategy, transactions, watchlist
+from routers import assistant, internal_telemetry, portfolio, strategy, transactions, watchlist
+from services.assistant_model import ModelAdapter, ModelConfig
+from services.assistant_portfolio import load_industries
 from services.codes import normalize_fund_code, normalize_stock_code
 from services.fund import fetch_fund
 from services.http_client import close_http_client, init_http_client
@@ -16,14 +19,20 @@ from services.observability import RequestTelemetry
 async def lifespan(app: FastAPI):
     init_db()
     await init_http_client()
-    telemetry = UsageStore.load()
-    app.state.model_usage = telemetry
     try:
-        yield
+        config = ModelConfig.load()
+        app.state.assistant_industries = load_industries()
+        async with aiohttp.ClientSession() as model_http:
+            app.state.assistant_model = ModelAdapter(config, model_http) if config else None
+            telemetry = UsageStore.load()
+            app.state.model_usage = telemetry
+            try:
+                yield
+            finally:
+                if telemetry:
+                    await telemetry.db.dispose()
     finally:
         await close_http_client()
-        if telemetry:
-            await telemetry.db.dispose()
 
 
 app = FastAPI(title="智仓 Pro · 投资决策平台 API", version="2.0.0", lifespan=lifespan)
@@ -39,6 +48,7 @@ app.add_middleware(RequestTelemetry)
 
 app.include_router(internal_telemetry.router)
 app.include_router(portfolio.router)
+app.include_router(assistant.router)
 app.include_router(transactions.router)
 app.include_router(strategy.router)
 app.include_router(watchlist.router)

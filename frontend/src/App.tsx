@@ -1,9 +1,9 @@
-import React, { useMemo } from 'react'
-import { Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom'
+import { Routes, Route, Navigate, NavLink, useMatch } from 'react-router-dom'
 import { ConfigProvider, theme as antdTheme, Button, Space, Switch, Tooltip } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
 import {
   PieChartOutlined,
+  MessageOutlined,
   SwapOutlined,
   CompassOutlined,
   StarOutlined,
@@ -21,31 +21,43 @@ import Portfolio from './pages/Portfolio'
 import Transactions from './pages/Transactions'
 import Strategy from './pages/Strategy'
 import Watchlist from './pages/Watchlist'
+import PortfolioAssistant from './pages/PortfolioAssistant'
 
 const NAV_ITEMS = [
   {
     path: '/portfolio',
+    Component: Portfolio,
     icon: <PieChartOutlined />,
     label: '持仓总览',
     subtitle: '实时净值估算、仓位结构与收益归因',
   },
   {
     path: '/watchlist',
+    Component: Watchlist,
     icon: <StarOutlined />,
     label: '自选观察',
     subtitle: '核心标的跟踪、K线量价与净值诊断',
   },
   {
     path: '/strategy',
+    Component: Strategy,
     icon: <CompassOutlined />,
     label: '量化选股',
     subtitle: '多因子条件筛选与每日综合评分优选',
   },
   {
     path: '/transactions',
+    Component: Transactions,
     icon: <SwapOutlined />,
     label: '交易流水',
     subtitle: '买卖分红台账与持仓成本联动同步',
+  },
+  {
+    path: '/portfolio-assistant',
+    Component: PortfolioAssistant,
+    icon: <MessageOutlined />,
+    label: 'AI小助手',
+    subtitle: '用自然语言查询仓位占比、行业分布和行情缺失情况',
   },
 ]
 
@@ -61,7 +73,7 @@ function getMarketStatus() {
   return { open: false, text: '盘后休市' }
 }
 
-function ThemeIcon({ isDark }) {
+function ThemeIcon({ isDark }: { isDark: boolean }) {
   if (isDark) {
     return (
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -78,8 +90,7 @@ function ThemeIcon({ isDark }) {
 }
 
 export default function App() {
-  const location = useLocation()
-  const navigate = useNavigate()
+  const route = useMatch('/:page')
   const {
     isDark,
     toggleTheme,
@@ -93,9 +104,7 @@ export default function App() {
     triggerRefresh,
   } = useWorkspace()
 
-  const activeNav = useMemo(() => {
-    return NAV_ITEMS.find((item) => location.pathname.startsWith(item.path)) || NAV_ITEMS[0]
-  }, [location.pathname])
+  const activeNav = NAV_ITEMS.find((item) => item.path === route?.pathnameBase.toLowerCase()) || NAV_ITEMS[0]
 
   const market = getMarketStatus()
 
@@ -128,28 +137,17 @@ export default function App() {
             )}
           </div>
 
-          <nav className="nav-list">
+          <nav className="nav-list" id="workspace-navigation" aria-label="工作台导航">
             {!siderCollapsed && <div className="nav-section-label">投研工作区</div>}
-            {NAV_ITEMS.map((item) => {
-              const active = activeNav.path === item.path
-              const node = (
-                <div
-                  key={item.path}
-                  className={`nav-item ${active ? 'active' : ''}`}
-                  onClick={() => navigate(item.path)}
-                >
-                  <span style={{ fontSize: 17, display: 'inline-flex' }}>{item.icon}</span>
-                  {!siderCollapsed && <span>{item.label}</span>}
-                </div>
-              )
-              return siderCollapsed ? (
-                <Tooltip key={item.path} placement="right" title={item.label}>
-                  {node}
-                </Tooltip>
-              ) : (
-                node
-              )
-            })}
+            {NAV_ITEMS.map(({ path, icon, label }) => (
+              <Tooltip key={path} placement="right" title={siderCollapsed ? label : undefined}>
+                <NavLink to={path} end aria-label={siderCollapsed ? label : undefined}
+                  className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}>
+                  <span className="nav-item-icon" aria-hidden="true">{icon}</span>
+                  {!siderCollapsed && <span>{label}</span>}
+                </NavLink>
+              </Tooltip>
+            ))}
           </nav>
 
           <div className="sider-footer">
@@ -182,6 +180,9 @@ export default function App() {
                 <Button
                   type="text"
                   icon={siderCollapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+                  aria-label={siderCollapsed ? '展开侧边栏' : '收起侧边栏'}
+                  aria-expanded={!siderCollapsed}
+                  aria-controls="workspace-navigation"
                   onClick={toggleSider}
                 />
               </Tooltip>
@@ -189,11 +190,11 @@ export default function App() {
                 <h1 style={{ fontSize: 17, fontWeight: 700, margin: 0, color: 'var(--text-primary)' }}>
                   {activeNav.label}
                 </h1>
-                <span style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>{activeNav.subtitle}</span>
+                <span className="app-page-subtitle">{activeNav.subtitle}</span>
               </div>
             </div>
 
-            <Space size={10}>
+            <Space size={10} className="app-topbar-actions">
               <Tooltip title={privacyMode ? '显示真实资产金额' : '隐私模式：隐藏金额（保留涨跌幅）'}>
                 <Button
                   icon={privacyMode ? <EyeInvisibleOutlined /> : <EyeOutlined />}
@@ -215,13 +216,13 @@ export default function App() {
                     border: '1px solid var(--border-subtle)',
                   }}
                 >
-                  <span>15s 轮询</span>
-                  <Switch size="small" checked={autoRefresh} onChange={setAutoRefresh} />
+                  <span className="app-control-label">15s 轮询</span>
+                  <Switch aria-label="每 15 秒刷新行情" size="small" checked={autoRefresh} onChange={setAutoRefresh} />
                 </div>
               </Tooltip>
 
-              <Button icon={<ReloadOutlined />} onClick={triggerRefresh}>
-                刷新行情
+              <Button aria-label="刷新行情" icon={<ReloadOutlined />} onClick={triggerRefresh}>
+                <span className="app-control-label">刷新行情</span>
               </Button>
 
               <Tooltip title={isDark ? '切换为浅色投研模式' : '切换为暗黑终端模式'}>
@@ -241,10 +242,7 @@ export default function App() {
           <main className="app-content">
             <Routes>
               <Route path="/" element={<Navigate to="/portfolio" replace />} />
-              <Route path="/portfolio" element={<Portfolio />} />
-              <Route path="/watchlist" element={<Watchlist />} />
-              <Route path="/strategy" element={<Strategy />} />
-              <Route path="/transactions" element={<Transactions />} />
+              {NAV_ITEMS.map(({ path, Component }) => <Route key={path} path={path} element={<Component />} />)}
               <Route path="*" element={<Navigate to="/portfolio" replace />} />
             </Routes>
           </main>

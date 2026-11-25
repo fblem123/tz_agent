@@ -1,7 +1,11 @@
+import type { Amount, AssetType } from '../api/types'
 import React from 'react'
 import { useWorkspace } from '../context/WorkspaceContext'
 
-export function ChangePill({ value, digits = 2, suffix = '%' }) {
+type NumericValue = number | string | null | undefined
+interface NumberFormatProps { value: NumericValue; digits?: number }
+
+export function ChangePill({ value, digits = 2, suffix = '%' }: NumberFormatProps & { suffix?: string }) {
   if (value == null || Number.isNaN(Number(value))) {
     return <span className="text-muted num-mono">--</span>
   }
@@ -17,7 +21,7 @@ export function ChangePill({ value, digits = 2, suffix = '%' }) {
   )
 }
 
-export function SignedMoney({ value, digits = 2, prefix = '¥', strong = false }) {
+export function SignedMoney({ value, digits = 2, prefix = '¥', strong = false }: NumberFormatProps & { prefix?: string; strong?: boolean }) {
   const { privacyMode } = useWorkspace()
   if (value == null || Number.isNaN(Number(value))) {
     return <span className="text-muted num-mono">--</span>
@@ -46,7 +50,7 @@ export function SignedMoney({ value, digits = 2, prefix = '¥', strong = false }
   )
 }
 
-export function MoneyText({ value, digits = 2, prefix = '¥' }) {
+export function MoneyText({ value, digits = 2, prefix = '¥' }: NumberFormatProps & { prefix?: string }) {
   const { privacyMode } = useWorkspace()
   if (value == null || Number.isNaN(Number(value))) {
     return <span className="text-muted num-mono">--</span>
@@ -66,7 +70,7 @@ export function MoneyText({ value, digits = 2, prefix = '¥' }) {
   )
 }
 
-export function DayRangeBar({ low, high, current, prevClose }) {
+export function DayRangeBar({ low, high, current, prevClose }: { low?: Amount; high?: Amount; current?: Amount; prevClose?: Amount }) {
   if (!low || !high || !current || high < low) {
     return <span className="num-mono text-muted">--</span>
   }
@@ -89,7 +93,7 @@ export function DayRangeBar({ low, high, current, prevClose }) {
   )
 }
 
-export function AssetIdentity({ name, code, type, onClick }) {
+export function AssetIdentity({ name, code, type, onClick }: { name?: string | null; code: string; type?: AssetType; onClick?: React.MouseEventHandler<HTMLDivElement> }) {
   return (
     <div
       onClick={onClick}
@@ -125,7 +129,7 @@ export function AssetIdentity({ name, code, type, onClick }) {
               fontWeight: 500,
             }}
           >
-            {type === 'fund' ? '基金' : type === 'stock' ? '股票' : '未知资产类型'}
+            {type === 'fund' ? '基金' : type === 'stock' ? '股票' : '类型无效'}
           </span>
         )}
       </div>

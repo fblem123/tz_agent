@@ -215,6 +215,8 @@ body {
 
 .nav-list {
   padding: 14px 10px;
+  min-height: 0;
+  overflow-y: auto;
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -243,6 +245,7 @@ body {
   font-weight: 500;
   transition: all 0.16s ease;
   user-select: none;
+  text-decoration: none;
   border: 1px solid transparent;
   white-space: nowrap;
 }
@@ -636,4 +639,54 @@ body {
   font-size: 13.5px;
   font-weight: 600;
   color: var(--text-primary);
+}
+
+.nav-item:focus-visible {
+  outline: 2px solid var(--brand-primary);
+  outline-offset: -2px;
+}
+
+.nav-item-icon {
+  display: inline-flex;
+  font-size: 17px;
+  flex-shrink: 0;
+}
+
+.app-page-subtitle {
+  color: var(--text-muted);
+  font-size: 12.5px;
+}
+
+.assistant-page {
+  width: 100%;
+  max-width: 1000px;
+  margin-inline: auto;
+}
+
+.assistant-page .ant-space-item {
+  min-width: 0;
+}
+
+@media (max-width: 1080px) {
+  .app-page-subtitle {
+    display: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .app-topbar {
+    height: auto;
+    min-height: 56px;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 12px;
+  }
+
+  .app-control-label {
+    display: none;
+  }
+
+  .app-content {
+    padding-inline: 12px;
+  }
 }

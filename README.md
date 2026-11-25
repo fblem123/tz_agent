@@ -20,14 +20,15 @@ backend\.venv\Scripts\pip install -r backend/requirements.txt
 backend\.venv\Scripts\uvicorn main:app --app-dir backend --reload --reload-dir backend --host 127.0.0.1 --port 8000 --no-access-log
 ```
 
-### 2. 启动前端（React + Vite · 端口 5173）
+### 2. 启动前端（TypeScript + React + Vite + Ant Design + ECharts · 端口 5173）
 
 ```powershell
-npm --prefix frontend install
+npm --prefix frontend ci
 npm --prefix frontend run dev -- --host 127.0.0.1 --port 5173
 ```
 
 启动后访问：`http://127.0.0.1:5173/`（API 文档位于 `http://127.0.0.1:8000/docs`）。
+运行 `npm --prefix frontend run typecheck` 可单独检查类型，`npm --prefix frontend run build` 会先检查类型，再生成生产包。
 
 ## 资产类型与估值
 
@@ -42,6 +43,19 @@ docker compose up -d --build
 ```
 
 部署后访问 `http://localhost:3000`。
+
+## AI小助手
+
+复制根目录的 `.env.example` 为 `.env`，填写获授权的 `AI_MODEL_URL`（完整的 Chat Completions POST 地址）、`AI_MODEL_NAME` 和 `AI_MODEL_API_KEY`。服务须支持 `response_format.type=json_schema`、严格结构化输出以及 `max_tokens`。模型请求只发送用户问题和意图定义，持仓明细与计算结果留在应用内。仅配置状态可通过接口查看。Docker Compose 会注入这些变量。本地直接启动后端时，需将变量加载进启动进程的环境。
+
+生成随机的 `AI_OWNER_ACCESS_TOKEN`（32 至 256 个字符，例如用 `openssl rand -hex 32`），通过侧边栏的 **AI小助手** 建立一小时的所有者会话。HTTPS 部署保持 `AI_SESSION_SECURE=true`。仅在本机 HTTP 开发时可设为 `false`。助手按当前项目的单所有者账本设计，原有账本接口需要由部署环境限制访问。
+
+- `GET /api/assistant/status` 返回配置和会话可用性。
+- `POST /api/assistant/session` 接收 JSON `{"access_token":"所有者访问令牌"}`，成功后通过 HttpOnly Cookie 建立会话。
+- `POST /api/assistant/query` 携带该 Cookie，接收 JSON `{"question":"我当前占比最高的五个持仓是什么？"}`，返回 SSE 事件 `status`、`result`、`done` 或终止事件 `error`。客户端可中止 HTTP 请求来取消等待。错误代码包括 `model_unconfigured`、`model_failed` 和 `request_timeout`。
+- 每次请求最多 1,000 字符、调用 1 次只读工具、读取 200 条持仓并展示 20 条结果，端到端查询限时 45 秒。模型超时、重试和进程内并发独立配置。
+- 股票按可用行情和股数估值，基金按账本登记金额估值。行情超过 96 小时会标为过旧，基金从净值日结束起计算。此口径未使用交易日历，长假期间也适用。占比以可估值金额为分母。
+- 行业汇总读取 `AI_INDUSTRY_MAP_PATH` 指向的 JSON 对象，键格式为 `stock:sh600036` 或 `fund:000001`，值为部署者提供的行业名称。Docker 部署需把映射文件以只读方式挂载到后端容器。缺少映射时归入未分类。基金成分行业敞口暂不支持。
 
 ## 日志、预算及备份
 

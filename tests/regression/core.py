@@ -17,7 +17,7 @@ from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.exc import IntegrityError
 
 DB = tempfile.TemporaryDirectory()
-os.environ.update(DATABASE_URL=os.environ.get("CORE_REGRESSION_DATABASE_URL") or f"sqlite:///{DB.name}/core.db", RAG_DATABASE_URL="", REPORT_DATABASE_URL="")
+os.environ.update(DATABASE_URL=os.environ.get("CORE_REGRESSION_DATABASE_URL") or f"sqlite:///{DB.name}/core.db")
 from database import SessionLocal, engine, init_db  # noqa: E402
 from main import app  # noqa: E402
 from services.transactions import ACCOUNT_ID, _market_today, _sync_to_portfolio  # noqa: E402
@@ -68,7 +68,11 @@ class Core(unittest.TestCase):
 
     def test_core01_health_openapi_and_normalization(self):
         self.assertEqual(self.call("GET", "/health"), {"status": "ok"})
-        self.assertIn("/api/portfolio", self.call("GET", "/openapi.json")["paths"])
+        paths = self.call("GET", "/openapi.json")["paths"]
+        self.assertIn("/api/portfolio", paths)
+        self.assertIn("/api/assistant/query", paths)
+        for path in ("/api/assistant/research/documents", "/api/assistant/reports"):
+            self.call("GET", path, 404)
         for raw, norm in [("600036.SH", "sh600036"), ("000001", "sz000001"), ("920001", "bj920001")]:
             self.assertEqual(normalize_stock_code(raw), norm)
         self.assertEqual(normalize_fund_code("000001.of"), "000001")

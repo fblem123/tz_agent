@@ -1,3 +1,7 @@
+import type { TableColumnsType } from 'antd'
+import type { Dayjs } from 'dayjs'
+import type { EChartsOption } from 'echarts'
+import type { Holding, HoldingInput, Portfolio as PortfolioData } from '../api/types'
 import React, { useState, useEffect, useMemo } from 'react'
 import {
   Table,
@@ -29,7 +33,7 @@ import {
   ThunderboltOutlined,
   FileAddOutlined,
 } from '@ant-design/icons'
-import { portfolioApi } from '../api/client'
+import { apiErrorMessage, portfolioApi } from '../api/client'
 import { useWorkspace } from '../context/WorkspaceContext'
 import { ChangePill, SignedMoney, MoneyText, AssetIdentity } from '../components/Formatters'
 import AssetAutoComplete from '../components/AssetAutoComplete'
@@ -40,13 +44,13 @@ const PALETTE = ['#2563eb', '#0ea5e9', '#8b5cf6', '#f59e0b', '#10b981', '#ec4899
 
 export default function Portfolio() {
   const { refreshTick, openAnalysis, isDark, privacyMode, togglePrivacy } = useWorkspace()
-  const [data, setData] = useState({ holdings: [], summary: {} })
+  const [data, setData] = useState<PortfolioData>({ holdings: [], summary: {} })
   const [loading, setLoading] = useState(false)
   const [seeding, setSeeding] = useState(false)
   const [tabFilter, setTabFilter] = useState('all')
   const [modalOpen, setModalOpen] = useState(false)
-  const [editItem, setEditItem] = useState(null)
-  const [form] = Form.useForm()
+  const [editItem, setEditItem] = useState<Holding | null>(null)
+  const [form] = Form.useForm<Omit<HoldingInput, 'buy_date'> & { buy_date?: Dayjs }>()
 
   const load = async (silent = false) => {
     if (!silent) setLoading(true)
@@ -54,7 +58,7 @@ export default function Portfolio() {
       const res = await portfolioApi.list()
       setData(res.data)
     } catch (e) {
-      message.error('获取持仓失败: ' + (e.response?.data?.detail || e.message))
+      message.error('获取持仓失败: ' + (apiErrorMessage(e)))
     } finally {
       if (!silent) setLoading(false)
     }
@@ -71,7 +75,7 @@ export default function Portfolio() {
     setModalOpen(true)
   }
 
-  const openEdit = (item) => {
+  const openEdit = (item: Holding) => {
     setEditItem(item)
     form.setFieldsValue({
       type: item.type,
@@ -93,7 +97,7 @@ export default function Portfolio() {
       message.success(`已载入 ${res.data?.added || 0} 只示例持仓标的，实时行情与归因图表已激活`)
       load()
     } catch (e) {
-      message.error('载入示例组合失败：' + (e.response?.data?.detail || e.message))
+      message.error('载入示例组合失败：' + (apiErrorMessage(e)))
     } finally {
       setSeeding(false)
     }
@@ -116,25 +120,25 @@ export default function Portfolio() {
       setModalOpen(false)
       load()
     } catch (e) {
-      if (e.errorFields) return
-      message.error(e.response?.data?.detail || '保存失败')
+      if (typeof e === 'object' && e !== null && 'errorFields' in e) return
+      message.error(apiErrorMessage(e, '保存失败'))
     }
   }
 
-  const handleDelete = async (id) => {
+  const handleDelete = async (id: number) => {
     await portfolioApi.remove(id)
     message.success('持仓已删除')
     load()
   }
 
-  const handleImport = async (file) => {
+  const handleImport = async (file: File) => {
     try {
       const res = await portfolioApi.import(file)
       const { imported = 0, updated = 0 } = res.data
       message.success(`CSV 导入完成：新增 ${imported} 条，更新 ${updated} 条`)
       load()
     } catch (e) {
-      message.error('导入失败：' + (e.response?.data?.detail || e.message))
+      message.error('导入失败：' + (apiErrorMessage(e)))
     }
   }
 
@@ -154,7 +158,7 @@ export default function Portfolio() {
   const fundRatio = totalAssets > 0 ? 100 - stockRatio : 0
 
   // 资产配置环形图
-  const allocationOption = useMemo(() => {
+  const allocationOption = useMemo<EChartsOption | null>(() => {
     if (!holdings.length || totalAssets <= 0) return null
     const sorted = [...holdings]
       .filter((h) => (h.current_value || 0) > 0)
@@ -173,8 +177,11 @@ export default function Portfolio() {
       color: PALETTE,
       tooltip: {
         trigger: 'item',
-        formatter: (p) =>
-          privacyMode ? `${p.name}<br/>仓位占比：${p.percent}%` : `${p.name}<br/>市值：¥${p.value} (${p.percent}%)`,
+        formatter: (params) => {
+          const p = Array.isArray(params) ? params[0] : params
+          if (!p) return ''
+          return privacyMode ? `${p.name}<br/>仓位占比：${p.percent}%` : `${p.name}<br/>市值：¥${p.value} (${p.percent}%)`
+        },
         backgroundColor: isDark ? '#1e293b' : '#ffffff',
         borderColor: isDark ? '#334155' : '#e2e8f0',
         textStyle: { color: isDark ? '#f1f5f9' : '#0f172a', fontSize: 12 },
@@ -207,7 +214,7 @@ export default function Portfolio() {
   }, [holdings, totalAssets, isDark, privacyMode])
 
   // 个股/基金盈亏贡献分布条形图
-  const pnlBarOption = useMemo(() => {
+  const pnlBarOption = useMemo<EChartsOption | null>(() => {
     if (!holdings.length) return null
     const sorted = [...holdings]
       .filter((h) => h.total_profit != null)
@@ -224,9 +231,10 @@ export default function Portfolio() {
         trigger: 'axis',
         axisPointer: { type: 'shadow' },
         formatter: (params) => {
-          const p = params[0]
+          const p = Array.isArray(params) ? params[0] : params
+          if (!p) return ''
           if (privacyMode) return `${p.name}<br/>累计盈亏：¥****`
-          const sign = p.value >= 0 ? '+' : ''
+          const sign = Number(p.value) >= 0 ? '+' : ''
           return `${p.name}<br/>累计盈亏：${sign}¥${Number(p.value).toLocaleString('zh-CN', { minimumFractionDigits: 2 })}`
         },
         backgroundColor: isDark ? '#1e293b' : '#ffffff',
@@ -239,7 +247,7 @@ export default function Portfolio() {
         axisLabel: {
           color: labelColor,
           fontSize: 11,
-          formatter: (v) => (privacyMode ? '**' : v),
+          formatter: (v) => (privacyMode ? '**' : String(v)),
         },
         splitLine: { lineStyle: { color: axisColor, type: 'dashed' } },
       },
@@ -269,7 +277,7 @@ export default function Portfolio() {
     }
   }, [holdings, isDark, privacyMode])
 
-  const columns = [
+  const columns: TableColumnsType<Holding> = [
     {
       title: '证券 / 基金标的',
       key: 'identity',

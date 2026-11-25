@@ -1,3 +1,4 @@
+import type { MarketIndex } from '../api/types'
 import React, { useEffect, useState } from 'react'
 import { marketApi } from '../api/client'
 import { useWorkspace } from '../context/WorkspaceContext'
@@ -12,7 +13,7 @@ const FALLBACK_INDICES = [
 
 export default function MarketTickerBar() {
   const { refreshTick, openAnalysis } = useWorkspace()
-  const [indices, setIndices] = useState(FALLBACK_INDICES)
+  const [indices, setIndices] = useState<MarketIndex[]>(FALLBACK_INDICES)
 
   useEffect(() => {
     let cancelled = false
@@ -50,7 +51,7 @@ export default function MarketTickerBar() {
                 <span style={{ fontWeight: 600, fontSize: 13, color: 'var(--text-primary)' }}>
                   {idx.name}
                 </span>
-                {idx.amount > 0 && (
+                {idx.amount != null && idx.amount > 0 && (
                   <span className="num-mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
                     {(idx.amount / 10000).toFixed(0)}亿
                   </span>

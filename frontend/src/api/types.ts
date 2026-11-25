@@ -1,0 +1,195 @@
+export type AssetType = 'stock' | 'fund'
+export type TransactionAction = 'buy' | 'sell' | 'dividend'
+export type Amount = number | null
+
+export interface AssetInput {
+  type: AssetType
+  code: string
+  name?: string | null
+}
+
+export interface Quote {
+  code?: string
+  name?: string
+  price?: Amount
+  prev_close?: Amount
+  high?: Amount
+  low?: Amount
+  open?: Amount
+  change?: Amount
+  change_pct?: Amount
+  amount?: Amount
+  turnover?: Amount
+  market_cap?: Amount
+  vol_ratio?: Amount
+  pe?: Amount
+  pb?: Amount
+  nav?: Amount
+  nav_date?: string
+  est_nav?: Amount
+  est_time?: string
+  est_change_pct?: Amount
+}
+
+export interface AssetSearchResult {
+  code: string
+  name: string
+}
+
+export interface MarketIndex extends Quote {
+  code: string
+  name: string
+}
+
+export interface HoldingInput extends AssetInput {
+  holding_amount?: Amount
+  yield_rate?: Amount
+  shares?: Amount
+  cost_price?: Amount
+  buy_date?: string | null
+}
+
+export interface HoldingRecord extends HoldingInput {
+  id: number
+}
+
+export interface Holding extends HoldingRecord {
+  market: Quote
+  valuation_status?: 'available' | 'missing' | 'unsupported_type'
+  current_value?: Amount
+  weight_pct?: Amount
+  cost_amount?: Amount
+  profit_rate?: Amount
+  day_profit?: Amount
+  total_profit?: Amount
+}
+
+export interface Portfolio {
+  holdings: Holding[]
+  summary: Partial<Record<
+    'total_assets' | 'total_cost' | 'total_profit' | 'total_profit_rate' | 'today_profit' |
+    'fund_today' | 'stock_today' | 'fund_total' | 'stock_total' | 'fund_assets' | 'stock_assets',
+    Amount
+  >> & {
+    unvalued_count?: number
+    unvalued_today_count?: number
+    unvalued_profit_count?: number
+    valuation_status?: 'complete' | 'partial' | 'missing'
+  }
+}
+
+export interface TransactionInput extends AssetInput {
+  action: TransactionAction
+  amount?: Amount
+  price?: Amount
+  shares?: Amount
+  fee?: Amount
+  date: string
+  notes?: string | null
+  sync_portfolio?: boolean
+}
+
+export interface Transaction extends TransactionInput {
+  id: number
+  created_at: string
+}
+
+export interface TransactionFilters {
+  type?: AssetType
+  action?: TransactionAction
+  keyword?: string
+  start_date?: string
+  end_date?: string
+}
+
+export interface ScreenFilters {
+  pe_max?: Amount
+  pb_max?: Amount
+  roe_min?: Amount
+  change_min?: Amount
+  change_max?: Amount
+  turnover_min?: Amount
+  turnover_max?: Amount
+}
+
+export interface ScreenSettings extends ScreenFilters {
+  cap_min?: Amount
+  cap_max?: Amount
+}
+
+export interface ScreenQuery extends ScreenFilters {
+  market_cap_min?: number
+  market_cap_max?: number
+}
+
+export interface StrategyPreset {
+  id: number
+  name: string
+  settings: ScreenSettings
+}
+
+export interface ScreenStock extends MarketIndex {
+  roe?: Amount
+  net_inflow?: Amount
+  quality_score?: Amount
+}
+
+export interface ScreenResult {
+  source: string
+  stocks: ScreenStock[]
+  total: number
+}
+
+export interface DailyRecommendations {
+  source: string
+  date: string
+  recommendations: ScreenStock[]
+}
+
+export interface WatchRecord extends AssetInput {
+  id: number
+  added_at: string
+}
+
+export interface WatchItem extends WatchRecord {
+  market: Quote
+}
+
+export interface KlineBar {
+  date: string
+  open: number
+  close: number
+  low: number
+  high: number
+  volume: number
+}
+
+export interface StockAnalysis extends Quote {
+  kline?: KlineBar[]
+  ma5?: Amount[]
+  ma10?: Amount[]
+  ma20?: Amount[]
+  today_flow?: Amount
+  five_day_flow?: Amount
+  score?: number
+  position?: number
+  suggestion?: string
+  signals?: { label: string; value: string; color: string }[]
+}
+
+export interface FundHistory {
+  date: string
+  nav: number
+  acc_nav: Amount
+  change_pct: Amount
+}
+
+export interface FundAnalysis {
+  code?: string
+  name?: string
+  fund?: Quote
+  history?: FundHistory[]
+  avg_nav_5d?: Amount
+  score?: number
+  suggestion?: string
+}

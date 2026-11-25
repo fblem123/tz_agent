@@ -9,7 +9,10 @@ import './styles/theme.css'
 
 dayjs.locale('zh-cn')
 
-ReactDOM.createRoot(document.getElementById('root')).render(
+const root = document.getElementById('root')
+if (!root) throw new Error('Missing application root')
+
+ReactDOM.createRoot(root).render(
   <BrowserRouter>
     <WorkspaceProvider>
       <App />

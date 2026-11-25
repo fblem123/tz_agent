@@ -1,3 +1,5 @@
+import type { TableColumnsType } from 'antd'
+import type { DailyRecommendations, ScreenQuery, ScreenSettings, ScreenStock, StrategyPreset } from '../api/types'
 import React, { useState, useEffect } from 'react'
 import {
   Table,
@@ -22,7 +24,7 @@ import {
   CloseOutlined,
   PlusCircleOutlined,
 } from '@ant-design/icons'
-import { strategyApi, watchApi } from '../api/client'
+import { apiErrorMessage, strategyApi, watchApi } from '../api/client'
 import { useWorkspace } from '../context/WorkspaceContext'
 import { ChangePill, AssetIdentity } from '../components/Formatters'
 
@@ -56,18 +58,18 @@ const BUILTIN_PRESETS = [
 export default function Strategy() {
   const { refreshTick, openAnalysis, openQuickTrade } = useWorkspace()
   const [mode, setMode] = useState('daily')
-  const [dailyData, setDailyData] = useState(null)
+  const [dailyData, setDailyData] = useState<DailyRecommendations | null>(null)
   const [dailyLoading, setDailyLoading] = useState(false)
 
-  const [screenResult, setScreenResult] = useState([])
+  const [screenResult, setScreenResult] = useState<ScreenStock[]>([])
   const [screenSource, setScreenSource] = useState('')
   const [screening, setScreening] = useState(false)
   const [activePreset, setActivePreset] = useState('')
 
-  const [customPresets, setCustomPresets] = useState([])
+  const [customPresets, setCustomPresets] = useState<StrategyPreset[]>([])
   const [saveModalOpen, setSaveModalOpen] = useState(false)
   const [presetName, setPresetName] = useState('')
-  const [form] = Form.useForm()
+  const [form] = Form.useForm<ScreenSettings>()
 
   const loadDaily = async (silent = false) => {
     if (!silent) setDailyLoading(true)
@@ -98,8 +100,8 @@ export default function Strategy() {
     loadPresets()
   }, [])
 
-  const runScreenWithValues = async (values) => {
-    const params = {}
+  const runScreenWithValues = async (values: ScreenSettings) => {
+    const params: ScreenQuery = {}
     if (values.pe_max != null) params.pe_max = values.pe_max
     if (values.pb_max != null) params.pb_max = values.pb_max
     if (values.roe_min != null) params.roe_min = values.roe_min
@@ -117,7 +119,7 @@ export default function Strategy() {
       setScreenSource(res.data.source || '')
       message.success(`筛选完成，命中 ${res.data.total} 只标的`)
     } catch (e) {
-      message.error('筛选失败: ' + (e.response?.data?.detail || e.message))
+      message.error('筛选失败: ' + (apiErrorMessage(e)))
     } finally {
       setScreening(false)
     }
@@ -127,7 +129,7 @@ export default function Strategy() {
     runScreenWithValues(form.getFieldsValue())
   }
 
-  const applyPreset = (key, values) => {
+  const applyPreset = (key: string, values: ScreenSettings) => {
     setActivePreset(key)
     form.resetFields()
     form.setFieldsValue(values)
@@ -149,28 +151,28 @@ export default function Strategy() {
       setSaveModalOpen(false)
       loadPresets()
     } catch (e) {
-      message.error(e.response?.data?.detail || '保存失败')
+      message.error(apiErrorMessage(e, '保存失败'))
     }
   }
 
-  const handleDeletePreset = async (e, id) => {
+  const handleDeletePreset = async (e: React.MouseEvent, id: number) => {
     e.stopPropagation()
     await strategyApi.deletePreset(id)
     message.success('已删除预设')
     loadPresets()
   }
 
-  const handleAddWatch = async (e, record) => {
+  const handleAddWatch = async (e: React.MouseEvent, record: ScreenStock) => {
     e.stopPropagation()
     try {
       await watchApi.add({ type: 'stock', code: record.code, name: record.name })
       message.success(`已将 ${record.name} 加入自选`)
     } catch (err) {
-      message.info(err.response?.data?.detail || '已在自选列表中')
+      message.info(apiErrorMessage(err, '已在自选列表中'))
     }
   }
 
-  const columns = [
+  const columns: TableColumnsType<ScreenStock> = [
     {
       title: '股票标的',
       key: 'identity',
@@ -348,7 +350,7 @@ export default function Strategy() {
     },
   ]
 
-  const sourceBadge = (src) => {
+  const sourceBadge = (src?: string) => {
     if (!src) return null
     return src === 'eastmoney' ? (
       <Tag color="processing" style={{ margin: 0 }}>

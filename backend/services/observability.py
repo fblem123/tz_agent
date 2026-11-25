@@ -17,8 +17,6 @@ request_id = ContextVar("request_id", default=None)
 task_id = ContextVar("task_id", default=None)
 actor = ContextVar("actor", default=None)
 usage_store = ContextVar("usage_store", default=None)
-report_limit = ContextVar("report_limit", default=0)
-report_call_cap = ContextVar("report_call_cap", default=0)
 queue_message = ContextVar("queue_message", default=None)
 
 API_LATENCY = Histogram("tz_api_seconds", "API latency in seconds", ["route", "method"])
@@ -31,7 +29,6 @@ FIELDS = {
     "route", "method", "status", "duration_ms", "attempt", "kind", "outcome", "error_type",
     "model_call_id", "provider_request_ref", "input_tokens", "output_tokens", "total_tokens",
     "provider_cost_micro_usd", "reserved_micro_usd", "step", "queue_message_id",
-    "job_request_id", "document_id", "report_id",
 }
 
 
@@ -46,10 +43,10 @@ def mark_owner(request):
 
 
 @contextmanager
-def context(*, request=None, task=None, owner=None, budget=None, call_cap=None, queue=None):
+def context(*, request=None, task=None, owner=None, queue=None):
     tokens = [(var, var.set(value)) for var, value in
               ((request_id, request), (task_id, task), (actor, owner),
-               (report_limit, budget), (report_call_cap, call_cap), (queue_message, queue)) if value is not None]
+               (queue_message, queue)) if value is not None]
     try:
         yield
     finally:

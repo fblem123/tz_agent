@@ -1,0 +1,163 @@
+import asyncio
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import time
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, ConfigDict, StringConstraints, ValidationError
+from sqlalchemy.exc import SQLAlchemyError
+from starlette.requests import ClientDisconnect
+
+from services.assistant_model import ModelBudgetError, ModelError
+from services.observability import SSE_EVENTS, mark_owner
+from services.assistant_portfolio import PortfolioError, query_portfolio
+
+router = APIRouter(prefix="/api/assistant", tags=["assistant"])
+COOKIE = "portfolio_assistant_session"
+SESSION_TTL = 3600
+REQUEST_TIMEOUT = 45
+MAX_BODY_BYTES = 8192
+
+
+class SessionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    access_token: Annotated[str, StringConstraints(min_length=32, max_length=256)]
+
+
+class Question(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+
+
+async def _body(request: Request, schema):
+    if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
+        raise HTTPException(415, "请使用 application/json。")
+    try:
+        async with asyncio.timeout(5):
+            body = bytearray()
+            async for chunk in request.stream():
+                if len(body) + len(chunk) > MAX_BODY_BYTES:
+                    raise HTTPException(413, "请求内容过长。")
+                body.extend(chunk)
+    except ClientDisconnect:
+        raise HTTPException(499, "客户端已断开。") from None
+    except TimeoutError:
+        raise HTTPException(408, "读取请求超时。") from None
+    try:
+        return schema.model_validate_json(body)
+    except ValidationError:
+        raise HTTPException(422, "请求字段无效或超出长度限制。") from None
+
+
+def _owner_token():
+    token = os.getenv("AI_OWNER_ACCESS_TOKEN", "")
+    return token.encode() if 32 <= len(token) <= 256 else None
+
+
+def _sign(token, payload):
+    return hmac.new(token, f"portfolio-assistant:{payload}".encode(), hashlib.sha256).hexdigest()
+
+
+def require_owner(request: Request):
+    token = _owner_token()
+    session = request.cookies.get(COOKIE, "")
+    if token and len(session) < 150 and session.isascii():
+        try:
+            identity, expires, nonce, signature = session.split(".")
+            payload = ".".join((identity, expires, nonce))
+            if identity == "owner" and int(expires) > time.time() and hmac.compare_digest(signature, _sign(token, payload)):
+                mark_owner(request)
+                return identity
+        except ValueError:
+            pass
+    raise HTTPException(401, "请先建立账本所有者会话。")
+
+
+async def owner_dependency(request: Request):
+    return require_owner(request)
+
+
+@router.get("/status")
+def status(request: Request, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        require_owner(request)
+        authenticated = True
+    except HTTPException:
+        authenticated = False
+    return {
+        "model_configured": request.app.state.assistant_model is not None,
+        "session_configured": _owner_token() is not None,
+        "authenticated": authenticated,
+    }
+
+
+@router.post("/session", status_code=204)
+async def create_session(request: Request):
+    token = _owner_token()
+    if not token:
+        raise HTTPException(503, "未配置账本所有者访问令牌。")
+    body = await _body(request, SessionRequest)
+    if not hmac.compare_digest(body.access_token.encode(), token):
+        raise HTTPException(401, "访问令牌无效。")
+    mark_owner(request)
+    payload = f"owner.{int(time.time()) + SESSION_TTL}.{secrets.token_hex(16)}"
+    response = Response(status_code=204, headers={"Cache-Control": "no-store"})
+    response.set_cookie(
+        COOKIE, f"{payload}.{_sign(token, payload)}", max_age=SESSION_TTL,
+        httponly=True, samesite="strict", secure=os.getenv("AI_SESSION_SECURE", "true") != "false",
+        path="/api/assistant",
+    )
+    return response
+
+
+def _event(kind, payload):
+    if kind in {"error", "done", "unavailable"}:
+        SSE_EVENTS.labels(kind).inc()
+    return f"event: {kind}\ndata: {json.dumps(payload, ensure_ascii=False, allow_nan=False)}\n\n"
+
+
+@router.post("/query", response_class=StreamingResponse, responses={200: {"content": {"text/event-stream": {}}}})
+async def query(request: Request, owner: str = Depends(owner_dependency)):
+    body = await _body(request, Question)
+    model = request.app.state.assistant_model
+
+    async def stream():
+        yield _event("status", {"message": "正在理解问题并查询持仓。"})
+        try:
+            if model is None:
+                yield _event("error", {"code": "model_unconfigured", "message": "模型未配置，请联系管理员填写服务地址、模型名和凭据。"})
+                return
+            async with asyncio.timeout(REQUEST_TIMEOUT):
+                intent = await model.intent(body.question)
+                # The only tool dispatch. No model arguments can select a user or execute code.
+                result = await query_portfolio(intent, owner, request.app.state.assistant_industries)
+            yield _event("result", result)
+        except asyncio.CancelledError:
+            # Starlette cancels the streaming task on an ASGI disconnect.
+            raise
+        except TimeoutError:
+            yield _event("error", {"code": "request_timeout", "message": "查询超时，请重试。"})
+            return
+        except ModelBudgetError as exc:
+            yield _event("error", {"code": "model_budget", "message": str(exc)})
+            return
+        except ModelError:
+            yield _event("error", {"code": "model_failed", "message": "模型调用失败，请检查服务配置及对 JSON Schema 输出的支持。"})
+            return
+        except PortfolioError as exc:
+            yield _event("error", {"code": "portfolio_limit", "message": str(exc)})
+            return
+        except SQLAlchemyError:
+            yield _event("error", {"code": "portfolio_failed", "message": "持仓读取失败，请重试。"})
+            return
+        yield _event("done", {})
+
+    return StreamingResponse(stream(), media_type="text/event-stream", headers={
+        "Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no",
+    })

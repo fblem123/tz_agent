@@ -1,3 +1,5 @@
+import type { TableColumnsType } from 'antd'
+import type { AssetInput, WatchItem } from '../api/types'
 import React, { useState, useEffect, useMemo } from 'react'
 import {
   Table,
@@ -20,7 +22,7 @@ import {
   SearchOutlined,
   PlusCircleOutlined,
 } from '@ant-design/icons'
-import { watchApi } from '../api/client'
+import { apiErrorMessage, watchApi } from '../api/client'
 import { useWorkspace } from '../context/WorkspaceContext'
 import { ChangePill, AssetIdentity, DayRangeBar } from '../components/Formatters'
 import AssetAutoComplete from '../components/AssetAutoComplete'
@@ -29,12 +31,12 @@ const { Option } = Select
 
 export default function Watchlist() {
   const { refreshTick, openAnalysis, openQuickTrade } = useWorkspace()
-  const [data, setData] = useState([])
+  const [data, setData] = useState<WatchItem[]>([])
   const [loading, setLoading] = useState(false)
   const [typeFilter, setTypeFilter] = useState('all')
   const [keyword, setKeyword] = useState('')
   const [modalOpen, setModalOpen] = useState(false)
-  const [form] = Form.useForm()
+  const [form] = Form.useForm<AssetInput>()
 
   const load = async (silent = false) => {
     if (!silent) setLoading(true)
@@ -60,12 +62,12 @@ export default function Watchlist() {
       setModalOpen(false)
       load()
     } catch (e) {
-      if (e.errorFields) return
-      message.error(e.response?.data?.detail || '添加失败')
+      if (typeof e === 'object' && e !== null && 'errorFields' in e) return
+      message.error(apiErrorMessage(e, '添加失败'))
     }
   }
 
-  const handleDelete = async (id) => {
+  const handleDelete = async (id: number) => {
     await watchApi.remove(id)
     message.success('已移出自选')
     load()
@@ -84,7 +86,7 @@ export default function Watchlist() {
     })
   }, [data, typeFilter, keyword])
 
-  const columns = [
+  const columns: TableColumnsType<WatchItem> = [
     {
       title: '观察标的',
       key: 'identity',

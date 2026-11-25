@@ -36,8 +36,7 @@ with tempfile.TemporaryDirectory() as temporary:
     pg = f"postgresql+psycopg://postgres:obs-fixture@127.0.0.1:{os.environ['OBS_TEST_PG']}/telemetry_final"
     os.environ.update(
         DATABASE_URL=f"sqlite:///{Path(temporary) / 'investment.db'}",
-        OBS_DATABASE_URL=pg, REPORT_DATABASE_URL=pg,
-        REPORT_BROKER_URL=f"redis://127.0.0.1:{os.environ['OBS_TEST_REDIS']}/0",
+        OBS_DATABASE_URL=pg,
         MODEL_ACCEPT_PROVIDER_USD_COST='true', MODEL_DAILY_LIMIT_MICRO_USD='15',
         MODEL_DAILY_WARN_MICRO_USD='10', MODEL_CHAT_CALL_MAX_MICRO_USD='8',
         AI_MODEL_URL=address+'/chat', AI_MODEL_NAME='fixture', AI_MODEL_API_KEY='TEST_MODEL_SECRET',
@@ -61,8 +60,6 @@ with tempfile.TemporaryDirectory() as temporary:
         assert Mock.models == 2 and len(Mock.export) == 2
         admin = {'Authorization':'Bearer '+os.environ['OBS_METRICS_TOKEN']}
         status = client.get('/internal/status', headers=admin).json()
-        assert status['redis_execution_signals'] == 0, status
-        assert status['reports']['queued'] == 0, status
         usage, = status['model_usage_utc_day']
         assert usage['provider_cost_micro_usd'] == 12 and usage['total_tokens'] == 30
         assert usage['priced_attempts'] == 2 and usage['unpriced_reserved_micro_usd'] == 0

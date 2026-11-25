@@ -1,8 +1,11 @@
+import type { TableColumnsType } from 'antd'
+import type { Transaction, TransactionAction, TransactionFilters } from '../api/types'
 import React, { useState, useEffect, useRef } from 'react'
 import {
   Table,
   Button,
   Form,
+  Modal,
   Input,
   Select,
   Space,
@@ -13,7 +16,7 @@ import {
   Empty,
 } from 'antd'
 import { PlusOutlined, DeleteOutlined, SyncOutlined, SearchOutlined } from '@ant-design/icons'
-import { createTransactionRequestId, txApi } from '../api/client'
+import { apiErrorMessage, createTransactionRequestId, txApi } from '../api/client'
 import { useWorkspace } from '../context/WorkspaceContext'
 import { MoneyText, AssetIdentity } from '../components/Formatters'
 
@@ -28,11 +31,48 @@ const ACTION_MAP = {
 
 export default function Transactions() {
   const { refreshTick, openAnalysis, openQuickTrade, privacyMode } = useWorkspace()
-  const [data, setData] = useState([])
+  const [data, setData] = useState<Transaction[]>([])
   const [loading, setLoading] = useState(false)
-  const [filters, setFilters] = useState({})
-  const syncAttempts = useRef(new Map())
-  const syncing = useRef(new Set())
+  const [filters, setFilters] = useState<TransactionFilters>({})
+  const syncAttempts = useRef(new Map<number, string>())
+  const syncing = useRef(new Set<number>())
+  const [importOpen, setImportOpen] = useState(false)
+  const [importText, setImportText] = useState('')
+  const [importing, setImporting] = useState(false)
+  const importRequest = useRef<{ data: string; id: string }>()
+  const importInFlight = useRef(false)
+
+  const submitImport = async () => {
+    if (importInFlight.current) return
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(importText)
+    } catch {
+      message.error('请输入有效的 JSON 交易数组')
+      return
+    }
+    if (!Array.isArray(parsed) || !parsed.length || parsed.length > 100) {
+      message.error('请输入包含 1 至 100 笔交易的 JSON 数组')
+      return
+    }
+    const data = JSON.stringify(parsed)
+    if (importRequest.current?.data !== data) importRequest.current = { data, id: createTransactionRequestId() }
+    importInFlight.current = true
+    setImporting(true)
+    try {
+      const response = await txApi.import(parsed, importRequest.current.id)
+      message.success(`已导入 ${response.data.transactions.length} 笔交易`)
+      setImportOpen(false)
+      setImportText('')
+      importRequest.current = undefined
+      load()
+    } catch (error) {
+      message.error(apiErrorMessage(error, '导入失败'))
+    } finally {
+      importInFlight.current = false
+      setImporting(false)
+    }
+  }
 
   const load = async (silent = false) => {
     if (!silent) setLoading(true)
@@ -50,13 +90,13 @@ export default function Transactions() {
     load(refreshTick > 0)
   }, [filters, refreshTick])
 
-  const handleDelete = async (id) => {
+  const handleDelete = async (id: number) => {
     await txApi.remove(id)
     message.success('交易记录已删除')
     load()
   }
 
-  const handleSync = async (id) => {
+  const handleSync = async (id: number) => {
     if (syncing.current.has(id)) return
     syncing.current.add(id)
     try {
@@ -66,7 +106,7 @@ export default function Transactions() {
       message.success('已同步更新至持仓组合')
       load()
     } catch (e) {
-      message.error(e.response?.data?.detail || '同步失败')
+      message.error(apiErrorMessage(e, '同步失败'))
     } finally {
       syncing.current.delete(id)
     }
@@ -77,7 +117,7 @@ export default function Transactions() {
   const totalDividend = data.filter((d) => d.action === 'dividend').reduce((s, d) => s + (d.amount || 0), 0)
   const syncedCount = data.filter((d) => d.sync_portfolio).length
 
-  const columns = [
+  const columns: TableColumnsType<Transaction> = [
     {
       title: '交易日期',
       dataIndex: 'date',
@@ -102,9 +142,9 @@ export default function Transactions() {
       title: '方向',
       dataIndex: 'action',
       width: 95,
-      render: (v) => {
-        const m = ACTION_MAP[v] || {}
-        return <Tag color={m.color} style={{ margin: 0 }}>{m.text || v}</Tag>
+      render: (v: TransactionAction) => {
+        const m = ACTION_MAP[v]
+        return <Tag color={m?.color} style={{ margin: 0 }}>{m?.text || v}</Tag>
       },
     },
     {
@@ -160,15 +200,14 @@ export default function Transactions() {
       title: '操作',
       key: 'actions',
       align: 'right',
-      width: 120,
+      width: 164,
       fixed: 'right',
       render: (_, r) => (
         <Space size={4}>
-          {!r.sync_portfolio && (
-            <Button size="small" type="link" icon={<SyncOutlined />} onClick={() => handleSync(r.id)}>
-              同步
-            </Button>
-          )}
+          {!r.sync_portfolio && <>
+            <Button size="small" type="link" onClick={() => openQuickTrade({ transaction: r })}>编辑</Button>
+            <Button size="small" type="link" icon={<SyncOutlined />} onClick={() => handleSync(r.id)}>同步</Button>
+          </>}
           <Popconfirm title="确认删除此条流水？（已同步持仓需在持仓页手动调整）" onConfirm={() => handleDelete(r.id)}>
             <Button size="small" type="text" danger icon={<DeleteOutlined />} />
           </Popconfirm>
@@ -251,11 +290,12 @@ export default function Transactions() {
             </Select>
             <RangePicker
               onChange={(dates) => {
-                if (dates && dates[0] && dates[1]) {
+                const [start, end] = dates ?? []
+                if (start && end) {
                   setFilters((f) => ({
                     ...f,
-                    start_date: dates[0].format('YYYY-MM-DD'),
-                    end_date: dates[1].format('YYYY-MM-DD'),
+                    start_date: start.format('YYYY-MM-DD'),
+                    end_date: end.format('YYYY-MM-DD'),
                   }))
                 } else {
                   setFilters((f) => ({ ...f, start_date: undefined, end_date: undefined }))
@@ -264,9 +304,12 @@ export default function Transactions() {
             />
           </Space>
 
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => openQuickTrade({ type: 'stock', action: 'buy' })}>
-            记一笔交易
-          </Button>
+          <Space wrap>
+            <Button onClick={() => setImportOpen(true)}>批量导入</Button>
+            <Button type="primary" icon={<PlusOutlined />} onClick={() => openQuickTrade({ type: 'stock', action: 'buy' })}>
+              记一笔交易
+            </Button>
+          </Space>
         </div>
 
         <Table
@@ -286,6 +329,13 @@ export default function Transactions() {
           }}
         />
       </div>
+      <Modal title="批量导入交易" open={importOpen} onOk={submitImport}
+        onCancel={() => { if (!importInFlight.current) setImportOpen(false) }}
+        okText="导入" confirmLoading={importing}>
+        <Input.TextArea aria-label="交易 JSON 数组" rows={7} value={importText} disabled={importing}
+          onChange={(event) => setImportText(event.target.value)}
+          placeholder={'[{"type":"stock","code":"600036","action":"buy","shares":10,"price":10,"date":"2025-01-02"}]'} />
+      </Modal>
     </div>
   )
 }

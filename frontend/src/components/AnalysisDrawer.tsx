@@ -1,12 +1,19 @@
+import type { EChartsOption } from 'echarts'
+import type { FundAnalysis, StockAnalysis } from '../api/types'
+
+type Analysis = (
+  | (FundAnalysis & { _type: 'fund'; price?: never })
+  | (StockAnalysis & { _type: 'stock'; fund?: never })
+) & { _name?: string | null }
 import React, { useEffect, useState, useMemo } from 'react'
 import { Drawer, Spin, Tag, Table, Empty, message, Button, Space, Segmented } from 'antd'
 import { StarOutlined, PlusCircleOutlined } from '@ant-design/icons'
 import ReactECharts from 'echarts-for-react'
-import { watchApi } from '../api/client'
+import { apiErrorMessage, watchApi } from '../api/client'
 import { useWorkspace } from '../context/WorkspaceContext'
 import { ChangePill, DayRangeBar } from './Formatters'
 
-const SIGNAL_DOT = {
+const SIGNAL_DOT: Record<string, string> = {
   red: 'var(--up-color)',
   green: 'var(--down-color)',
   blue: '#3b82f6',
@@ -17,7 +24,7 @@ const SIGNAL_DOT = {
 export default function AnalysisDrawer() {
   const { drawerTarget, closeAnalysis, openQuickTrade, isDark } = useWorkspace()
   const [loading, setLoading] = useState(false)
-  const [analysis, setAnalysis] = useState(null)
+  const [analysis, setAnalysis] = useState<Analysis | null>(null)
   const [klineDays, setKlineDays] = useState(60)
   const [addingWatch, setAddingWatch] = useState(false)
 
@@ -43,7 +50,7 @@ export default function AnalysisDrawer() {
         }
       } catch (e) {
         if (!cancelled) {
-          message.error(e.response?.data?.detail || '获取深度分析数据失败')
+          message.error(apiErrorMessage(e, '获取深度分析数据失败'))
         }
       } finally {
         if (!cancelled) setLoading(false)
@@ -66,7 +73,7 @@ export default function AnalysisDrawer() {
       })
       message.success('已加入自选观察')
     } catch (e) {
-      message.info(e.response?.data?.detail || '已在自选列表中')
+      message.info(apiErrorMessage(e, '已在自选列表中'))
     } finally {
       setAddingWatch(false)
     }
@@ -88,7 +95,7 @@ export default function AnalysisDrawer() {
   }
 
   // 真实蜡烛 K 线 + MA5/MA10/MA20 + 底部成交量柱状联动图（带定制化金融面单 Tooltip）
-  const klineOption = useMemo(() => {
+  const klineOption = useMemo<EChartsOption | null>(() => {
     if (analysis?._type !== 'stock' || !analysis?.kline?.length) return null
     const bars = analysis.kline
     const dates = bars.map((b) => b.date.slice(5))
@@ -126,7 +133,7 @@ export default function AnalysisDrawer() {
         padding: [10, 12],
         textStyle: { color: isDark ? '#f1f5f9' : '#0f172a', fontSize: 12 },
         formatter: (params) => {
-          if (!params || !params.length) return ''
+          if (!Array.isArray(params) || !params.length) return ''
           const idx = params[0].dataIndex
           const bar = bars[idx]
           if (!bar) return ''
@@ -258,7 +265,7 @@ export default function AnalysisDrawer() {
   }, [analysis, isDark])
 
   // 基金近 20 日净值走势图
-  const fundChartOption = useMemo(() => {
+  const fundChartOption = useMemo<EChartsOption | null>(() => {
     if (analysis?._type !== 'fund' || !analysis?.history?.length) return null
     const list = [...analysis.history].reverse()
     const axisColor = isDark ? '#334155' : '#e2e8f0'
@@ -371,16 +378,16 @@ export default function AnalysisDrawer() {
             >
               <div style={{ display: 'flex', alignItems: 'baseline', gap: 12 }}>
                 <span
-                  className={`num-mono ${analysis.change_pct >= 0 ? 'text-up' : 'text-down'}`}
+                  className={`num-mono ${Number(analysis.change_pct) >= 0 ? 'text-up' : 'text-down'}`}
                   style={{ fontSize: 32, fontWeight: 700, lineHeight: 1 }}
                 >
                   {analysis.price?.toFixed(2)}
                 </span>
                 <span
-                  className={`num-mono ${analysis.change_pct >= 0 ? 'text-up' : 'text-down'}`}
+                  className={`num-mono ${Number(analysis.change_pct) >= 0 ? 'text-up' : 'text-down'}`}
                   style={{ fontSize: 14, fontWeight: 600 }}
                 >
-                  {analysis.change >= 0 ? '+' : ''}
+                  {Number(analysis.change) >= 0 ? '+' : ''}
                   {analysis.change?.toFixed(2)}
                 </span>
                 <ChangePill value={analysis.change_pct} />
@@ -441,15 +448,15 @@ export default function AnalysisDrawer() {
               </div>
               <div className="quote-spec-item">
                 <span className="quote-spec-label">今日主力估算</span>
-                <span className={`quote-spec-val num-mono ${analysis.today_flow >= 0 ? 'text-up' : 'text-down'}`}>
-                  {analysis.today_flow >= 0 ? '+' : ''}
+                <span className={`quote-spec-val num-mono ${Number(analysis.today_flow) >= 0 ? 'text-up' : 'text-down'}`}>
+                  {Number(analysis.today_flow) >= 0 ? '+' : ''}
                   {analysis.today_flow?.toFixed(2)}亿
                 </span>
               </div>
               <div className="quote-spec-item">
                 <span className="quote-spec-label">5日主力估算</span>
-                <span className={`quote-spec-val num-mono ${analysis.five_day_flow >= 0 ? 'text-up' : 'text-down'}`}>
-                  {analysis.five_day_flow >= 0 ? '+' : ''}
+                <span className={`quote-spec-val num-mono ${Number(analysis.five_day_flow) >= 0 ? 'text-up' : 'text-down'}`}>
+                  {Number(analysis.five_day_flow) >= 0 ? '+' : ''}
                   {analysis.five_day_flow?.toFixed(2)}亿
                 </span>
               </div>
@@ -522,7 +529,7 @@ export default function AnalysisDrawer() {
                         height: '100%',
                         borderRadius: 999,
                         background:
-                          analysis.score >= 70 ? '#e11d48' : analysis.score >= 50 ? '#3b82f6' : '#64748b',
+                          Number(analysis.score) >= 70 ? '#e11d48' : Number(analysis.score) >= 50 ? '#3b82f6' : '#64748b',
                       }}
                     />
                   </div>
@@ -582,7 +589,7 @@ export default function AnalysisDrawer() {
             </div>
 
             {/* 多维信号矩阵 */}
-            {analysis.signals?.length > 0 && (
+            {!!analysis.signals?.length && (
               <div
                 style={{
                   border: '1px solid var(--border-subtle)',
@@ -705,7 +712,7 @@ export default function AnalysisDrawer() {
               </div>
             )}
 
-            {analysis.history?.length > 0 && (
+            {!!analysis.history?.length && (
               <div className="fin-table surface-card-flush">
                 <div className="section-header" style={{ padding: '10px 14px' }}>
                   <span style={{ fontSize: 13, fontWeight: 600 }}>近期历史净值明细</span>

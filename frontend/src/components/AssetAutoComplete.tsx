@@ -1,3 +1,4 @@
+import type { Amount, AssetType } from '../api/types'
 import React, { useState, useRef } from 'react'
 import { AutoComplete, Spin } from 'antd'
 import { watchApi, marketApi } from '../api/client'
@@ -6,6 +7,21 @@ import { watchApi, marketApi } from '../api/client'
  * 智能证券/基金代码与简称联想搜索输入框
  * 兼容 Ant Design Form.Item 受控 value / onChange，同时在选中或失焦时回调完整标的信息
  */
+interface AssetOption {
+  value: string
+  rawName: string
+  label: React.ReactNode
+}
+
+interface AssetAutoCompleteProps {
+  value?: string
+  onChange?: (value: string) => void
+  assetType?: AssetType
+  disabled?: boolean
+  placeholder?: string
+  onSelectAsset?: (asset: { code: string; name: string; price?: Amount }) => void
+}
+
 export default function AssetAutoComplete({
   value,
   onChange,
@@ -13,12 +29,12 @@ export default function AssetAutoComplete({
   disabled = false,
   placeholder,
   onSelectAsset,
-}) {
-  const [options, setOptions] = useState([])
+}: AssetAutoCompleteProps) {
+  const [options, setOptions] = useState<AssetOption[]>([])
   const [fetching, setFetching] = useState(false)
-  const timerRef = useRef(null)
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  const triggerSearch = (kw) => {
+  const triggerSearch = (kw: string) => {
     if (timerRef.current) clearTimeout(timerRef.current)
     const q = (kw || '').trim()
     if (!q) {
@@ -52,7 +68,7 @@ export default function AssetAutoComplete({
     }, 240)
   }
 
-  const enrichQuote = async (code, fallbackName = '') => {
+  const enrichQuote = async (code: string, fallbackName = '') => {
     if (!code || !onSelectAsset) return
     try {
       const res = assetType === 'fund' ? await marketApi.fund(code) : await marketApi.stock(code)
@@ -71,7 +87,7 @@ export default function AssetAutoComplete({
   }
 
   return (
-    <AutoComplete
+    <AutoComplete<string, AssetOption>
       value={value}
       disabled={disabled}
       options={options}

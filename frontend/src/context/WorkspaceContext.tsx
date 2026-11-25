@@ -1,8 +1,13 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react'
 
-const WorkspaceContext = createContext(null)
+import type { AssetInput, Transaction, TransactionAction } from '../api/types'
 
-export function WorkspaceProvider({ children }) {
+type AnalysisTarget = Pick<AssetInput, 'code' | 'name'> & Partial<Pick<AssetInput, 'type'>>
+type TradeTarget = Partial<AssetInput> & { price?: number | null; action?: TransactionAction; transaction?: Transaction }
+
+const WorkspaceContext = createContext<ReturnType<typeof useWorkspaceState> | null>(null)
+
+function useWorkspaceState() {
   const [themeMode, setThemeMode] = useState(() => {
     return localStorage.getItem('tz_theme_mode') || 'light'
   })
@@ -19,9 +24,9 @@ export function WorkspaceProvider({ children }) {
   const [autoRefresh, setAutoRefresh] = useState(false)
 
   // 全局共用行情深度分析抽屉状态
-  const [drawerTarget, setDrawerTarget] = useState(null) // { type: 'stock'|'fund', code, name }
+  const [drawerTarget, setDrawerTarget] = useState<AssetInput | null>(null)
   // 全局快捷交易建仓弹窗状态
-  const [quickTradeTarget, setQuickTradeTarget] = useState(null) // { type, code, name, price, action }
+  const [quickTradeTarget, setQuickTradeTarget] = useState<TradeTarget | null>(null)
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', themeMode)
@@ -62,7 +67,7 @@ export function WorkspaceProvider({ children }) {
     return () => clearInterval(timer)
   }, [autoRefresh])
 
-  const openAnalysis = useCallback((target) => {
+  const openAnalysis = useCallback((target: AnalysisTarget) => {
     if (!target?.code) return
     setDrawerTarget({
       type: target.type || 'stock',
@@ -75,13 +80,14 @@ export function WorkspaceProvider({ children }) {
     setDrawerTarget(null)
   }, [])
 
-  const openQuickTrade = useCallback((target) => {
+  const openQuickTrade = useCallback((target?: TradeTarget) => {
     setQuickTradeTarget({
       type: target?.type || 'stock',
       code: target?.code || '',
       name: target?.name || '',
       price: target?.price || undefined,
       action: target?.action || 'buy',
+      transaction: target?.transaction,
     })
   }, [])
 
@@ -89,32 +95,31 @@ export function WorkspaceProvider({ children }) {
     setQuickTradeTarget(null)
   }, [])
 
-  return (
-    <WorkspaceContext.Provider
-      value={{
-        themeMode,
-        isDark: themeMode === 'dark',
-        toggleTheme,
-        privacyMode,
-        togglePrivacy,
-        siderCollapsed,
-        toggleSider,
-        refreshTick,
-        lastRefresh,
-        autoRefresh,
-        setAutoRefresh,
-        triggerRefresh,
-        drawerTarget,
-        openAnalysis,
-        closeAnalysis,
-        quickTradeTarget,
-        openQuickTrade,
-        closeQuickTrade,
-      }}
-    >
-      {children}
-    </WorkspaceContext.Provider>
-  )
+  return {
+    themeMode,
+    isDark: themeMode === 'dark',
+    toggleTheme,
+    privacyMode,
+    togglePrivacy,
+    siderCollapsed,
+    toggleSider,
+    refreshTick,
+    lastRefresh,
+    autoRefresh,
+    setAutoRefresh,
+    triggerRefresh,
+    drawerTarget,
+    openAnalysis,
+    closeAnalysis,
+    quickTradeTarget,
+    openQuickTrade,
+    closeQuickTrade,
+  }
+}
+
+export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
+  const workspace = useWorkspaceState()
+  return <WorkspaceContext.Provider value={workspace}>{children}</WorkspaceContext.Provider>
 }
 
 export function useWorkspace() {

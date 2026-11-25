@@ -1,0 +1,258 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react'
+import { Alert, Button, Form, Input, Space, Table, Typography } from 'antd'
+import type { TableColumnsType } from 'antd'
+import { useWorkspace } from '../context/WorkspaceContext'
+
+const suggestions = ['我当前占比最高的五个持仓是什么？', '哪些持仓没有最新行情？', '按行业汇总我的仓位。']
+const fieldLabels = { asset_type: '资产类型', price: '价格', nav: '净值', quote_time: '行情时间', value: '估值', industry: '行业' }
+const quoteLabels = { available: '可用', missing: '缺失', stale: '过旧' }
+
+type MissingField = keyof typeof fieldLabels
+type QuoteStatus = keyof typeof quoteLabels
+type Operation = 'top_weights' | 'missing_quotes' | 'industry_summary'
+type Pending = '' | 'status' | 'login' | 'query'
+
+interface AssistantConfig {
+  model_configured: boolean
+  session_configured: boolean
+  authenticated: boolean
+}
+
+interface HoldingRow {
+  id: number
+  name: string
+  code: string
+  quote_source: string | null
+  quote_time: string | null
+  quote_status: QuoteStatus
+  missing_fields: MissingField[]
+  value: number | null
+  weight_pct?: number | null
+}
+
+interface IndustryRow {
+  industry: string | null
+  holdings: number
+  unvalued_count: number
+  value: number | null
+  weight_pct: number | null
+}
+
+type ResultRow = HoldingRow | IndustryRow
+
+interface QueryResult {
+  message: string
+  explanation?: string
+  operation?: Operation
+  rows: ResultRow[]
+  matched_count?: number
+  as_of?: string
+  valuation_basis?: string
+  missing_field_counts?: Partial<Record<MissingField, number>>
+  quote_coverage?: { source: string; oldest: string | null; newest: string | null }[]
+}
+
+class AssistantHttpError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message)
+  }
+}
+
+async function request(path: 'status' | 'session' | 'query', options: RequestInit) {
+  const response = await fetch('/api/assistant/' + path, options)
+  if (!response.ok) {
+    const body: { detail?: unknown } = await response.json().catch(() => ({}))
+    const message = typeof body.detail === 'string' ? body.detail : '助手请求失败。'
+    throw new AssistantHttpError(message, response.status)
+  }
+  return response
+}
+
+function post(data: { access_token: string } | { question: string }, signal: AbortSignal): RequestInit {
+  return { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data), signal }
+}
+
+async function readEvents(response: Response, onResult: (result: QueryResult) => void) {
+  if (!response.headers.get('Content-Type')?.includes('text/event-stream') || !response.body) {
+    throw new Error('服务未返回查询事件流。')
+  }
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  try {
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) throw new Error('查询连接提前结束。')
+      buffer += decoder.decode(value, { stream: true })
+      let boundary = buffer.indexOf('\n\n')
+      while (boundary !== -1) {
+        const frame = buffer.slice(0, boundary)
+        buffer = buffer.slice(boundary + 2)
+        const [event, data] = frame.split('\n')
+        const kind = event.slice(7)
+        if (kind === 'done') return
+        if (kind === 'error') {
+          const payload: { message: string } = JSON.parse(data.slice(6))
+          throw new Error(payload.message)
+        }
+        if (kind === 'result') {
+          const result: QueryResult = JSON.parse(data.slice(6))
+          onResult(result)
+        }
+        boundary = buffer.indexOf('\n\n')
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => {})
+    reader.releaseLock()
+  }
+}
+
+export default function PortfolioAssistant() {
+  const { privacyMode } = useWorkspace()
+  const [config, setConfig] = useState<AssistantConfig | null>(null)
+  const [question, setQuestion] = useState('')
+  const [token, setToken] = useState('')
+  const [error, setError] = useState('')
+  const [pending, setPending] = useState<Pending>('')
+  const [result, setResult] = useState<QueryResult | null>(null)
+  const active = useRef<AbortController | null>(null)
+
+  const run = useCallback(async (task: (signal: AbortSignal) => Promise<void>, label: Exclude<Pending, ''>) => {
+    const controller = new AbortController()
+    active.current?.abort()
+    active.current = controller
+    setError('')
+    setPending(label)
+    try {
+      await task(controller.signal)
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        setError(err instanceof Error ? err.message : '助手请求失败。')
+        if (label === 'query' && err instanceof AssistantHttpError && err.status === 401) {
+          setConfig((current) => (current && { ...current, authenticated: false }))
+        }
+      }
+    } finally {
+      if (active.current === controller) {
+        active.current = null
+        setPending('')
+      }
+    }
+  }, [])
+
+  const load = useCallback(async (signal: AbortSignal) => {
+    const current: AssistantConfig = await (await request('status', { signal })).json()
+    setConfig(current)
+  }, [])
+
+  useEffect(() => {
+    void run(load, 'status')
+    return () => active.current?.abort()
+  }, [load, run])
+
+  function login() {
+    const accessToken = token
+    setToken('')
+    run(async (signal) => {
+      await request('session', post({ access_token: accessToken }, signal))
+      const current: AssistantConfig = await (await request('status', { signal })).json()
+      setConfig(current)
+      if (!current.authenticated) throw new Error('浏览器未保存会话，请检查 HTTPS 和 Cookie 设置。')
+    }, 'login')
+  }
+
+  function query(text: string) {
+    if (!text.trim()) return
+    setQuestion(text)
+    setResult(null)
+    run(async (signal) => {
+      await readEvents(await request('query', post({ question: text }, signal)), setResult)
+    }, 'query')
+  }
+
+  const holdingsColumns: TableColumnsType<ResultRow> = [{
+    title: '持仓', render: (_, row) => 'id' in row
+      ? <>{row.name} <Typography.Text type="secondary">{row.code}</Typography.Text></>
+      : null,
+  }, { title: '行情来源', dataIndex: 'quote_source', render: (value) => value ?? '—' },
+  { title: '行情时间', dataIndex: 'quote_time', render: (value) => value ?? '—' }]
+  const valueColumns: TableColumnsType<ResultRow> = [
+    { title: '金额（元）', dataIndex: 'value', render: (value: number | null | undefined) => value == null ? '—' : privacyMode ? '****' : value.toLocaleString('zh-CN', { maximumFractionDigits: 2 }) },
+    { title: '占比', dataIndex: 'weight_pct', render: (value: number | null | undefined) => value == null ? '—' : `${value}%` },
+  ]
+  const columns: Record<Operation, TableColumnsType<ResultRow>> = {
+    top_weights: [...holdingsColumns, ...valueColumns],
+    missing_quotes: [...holdingsColumns,
+      { title: '行情状态', dataIndex: 'quote_status', render: (value: QuoteStatus) => quoteLabels[value] },
+      { title: '缺失字段', dataIndex: 'missing_fields', render: (fields: MissingField[]) => fields.map((field) => fieldLabels[field]).join('、') || '—' }],
+    industry_summary: [
+      { title: '行业', dataIndex: 'industry', render: (value) => value ?? '未分类' },
+      { title: '持仓数', dataIndex: 'holdings' },
+      { title: '无法估值', dataIndex: 'unvalued_count' },
+      ...valueColumns,
+    ],
+  }
+
+  return (
+    <section className="surface-card assistant-page" aria-label="AI小助手">
+      <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+        {pending === 'status' && <Typography.Text>正在检查配置…</Typography.Text>}
+        {config && (!config.model_configured || !config.session_configured) && (
+          <Alert type="warning" showIcon message="助手尚未配置"
+            description="请联系管理员配置已授权的模型服务地址、模型名、API 凭据及账本所有者访问令牌。" />
+        )}
+        {config?.model_configured && config.session_configured && !config.authenticated && (
+          <Form onFinish={login}>
+            <Space.Compact style={{ width: '100%' }}>
+              <Input.Password aria-label="账本所有者访问令牌" placeholder="账本所有者访问令牌" value={token}
+                autoComplete="off" maxLength={256} onChange={(event) => setToken(event.target.value)} />
+              <Button htmlType="submit" type="primary" disabled={token.length < 32} loading={pending === 'login'}>登录</Button>
+            </Space.Compact>
+          </Form>
+        )}
+        {config?.model_configured && config.authenticated && <>
+          <Space wrap>
+            {suggestions.map((text) => <Button key={text} disabled={!!pending} onClick={() => query(text)}>{text}</Button>)}
+          </Space>
+          <Form onFinish={() => query(question)}>
+            <Space.Compact style={{ width: '100%' }}>
+              <Input aria-label="持仓问题" placeholder="输入持仓问题" value={question} maxLength={1000}
+                disabled={!!pending} onChange={(event) => setQuestion(event.target.value)} />
+              <Button htmlType="submit" type="primary" disabled={!!pending || !question.trim()}>查询</Button>
+            </Space.Compact>
+          </Form>
+          {pending === 'query' && <Space>正在理解问题并查询持仓…<Button onClick={() => active.current?.abort()}>取消</Button></Space>}
+        </>}
+        {error && <Alert type="error" showIcon message={error}
+          action={!config && <Button onClick={() => void run(load, 'status')}>重试</Button>} />}
+        {result && <>
+          <Typography.Text>{result.message}</Typography.Text>
+          {result.explanation && <Typography.Text>{result.explanation}</Typography.Text>}
+          {result.valuation_basis && <Typography.Text type="secondary">{result.valuation_basis}</Typography.Text>}
+          {result.as_of && (
+            <Typography.Text type="secondary">
+              查询于 {new Date(result.as_of).toLocaleString('zh-CN')}。
+              {(Object.keys(fieldLabels) as MissingField[])
+                .filter((field) => result.missing_field_counts?.[field] != null)
+                .map((field) => `${fieldLabels[field]}缺失 ${result.missing_field_counts?.[field]} 项`).join('，')}
+            </Typography.Text>
+          )}
+          {result.quote_coverage?.map(({ source, oldest, newest }) => (
+            <Typography.Text type="secondary" key={source}>
+              {source} · {oldest ? (oldest === newest ? newest : `${oldest} 至 ${newest}`) : '无可用时间'}
+            </Typography.Text>
+          ))}
+          {result.operation && (
+            <Table size="small" pagination={false} scroll={{ x: 'max-content' }}
+              rowKey={(row) => 'id' in row ? row.id : JSON.stringify(row.industry)}
+              columns={columns[result.operation]} dataSource={result.rows} />
+          )}
+          {result.matched_count != null && result.matched_count > result.rows.length && (
+            <Typography.Text type="secondary">共 {result.matched_count} 项，已显示 {result.rows.length} 项。</Typography.Text>
+          )}
+        </>}
+      </Space>
+    </section>
+  )
+}

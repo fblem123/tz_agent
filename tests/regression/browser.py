@@ -8,9 +8,6 @@ from urllib.parse import urlsplit
 from playwright.sync_api import expect, sync_playwright
 
 BASE = os.environ.get("REG_BROWSER_URL", "http://127.0.0.1:3000")
-DOC = "11111111-1111-4111-8111-111111111111"
-RUN = "22222222-2222-4222-8222-222222222222"
-NOW = "2025-01-01T03:00:00Z"
 STOCK = {"id": 1, "type": "stock", "code": "sh600036", "name": "回归银行", "price": 10,
          "shares": 100, "cost_price": 9, "current_value": 1000, "weight_pct": 100, "total_profit": 100,
          "market": {"price": 10, "prev_close": 9, "low": 8, "high": 11, "change_pct": 2}}
@@ -41,7 +38,6 @@ class Browser(unittest.TestCase):
         self.sync_keys = []
         self.fail_trade_once = False
         self.fail_sync_once = False
-        self.report_status = "queued"
         self.page.on("pageerror", lambda error: self.errors.append(str(error)))
         self.context.route("**/*", self.handle)
         self.addCleanup(self.check_console)
@@ -49,17 +45,6 @@ class Browser(unittest.TestCase):
     def check_console(self):
         self.assertEqual(self.errors, [], "Unhandled browser exception")
         self.assertEqual(self.unexpected, [], "Unmocked API request")
-
-    def run_data(self):
-        return {"id": RUN, "status": self.report_status,
-                "scope": {"topic": "回归主题", "mode": "portfolio", "asset_type": "all", "document_ids": []},
-                "created_at": NOW, "step_no": 7 if self.report_status == "succeeded" else 0, "steps": {},
-                "error": None, "reserved": 10, "budget": {"total": 30},
-                "report": {"metrics": [{"id": "positions", "label": "持仓数量", "value": 1, "unit": "只"}],
-                           "highlights": [], "sections": {}, "citations": [], "research_note": None,
-                           "workflow_version": "test", "model": {"name": "fixture", "revision": "1"},
-                           "data_cutoff": {"portfolio": NOW, "research_retrieved_at": None}, "sources": []}
-                          if self.report_status == "succeeded" else None}
 
     def handle(self, route):
         request = route.request
@@ -86,11 +71,6 @@ class Browser(unittest.TestCase):
             "/api/transactions": [{**STOCK, "date": "2025-01-01", "amount": 1000, "action": "buy", "sync_portfolio": False}],
             "/api/transactions/1/sync": {"ok": True},
             "/api/assistant/status": {"authenticated": self.authenticated, "session_configured": True, "model_configured": True},
-            "/api/assistant/research/ask": {"answer": "库存上升。", "citations": [
-                {"document_id": DOC, "filename": "回归研报.pdf", "version": "a" * 64, "section": "风险",
-                 "page": 2, "line_start": 2, "line_end": 2, "quote": "库存上升。"}]},
-            "/api/assistant/reports": {"enabled": True, "runs": []},
-            f"/api/assistant/reports/{RUN}": self.run_data(),
         }
         if path == "/api/portfolio" and method == "GET" and self.missing_valuation:
             if self.missing_valuation == "partial":
@@ -121,18 +101,6 @@ class Browser(unittest.TestCase):
             self.sync_keys.append(request.headers.get("idempotency-key"))
             if self.fail_sync_once and len(self.sync_keys) == 1:
                 return route.abort()
-        research = "/api/assistant/research/documents"
-        if path == research:
-            if method == "POST":
-                return route.fulfill(status=202, json={"id": DOC, "status": "queued", "duplicate": False})
-            return route.fulfill(json={"documents": [{"id": DOC, "filename": "回归研报.pdf", "kind": "pdf",
-                                                      "status": "ready", "page_count": 2, "text_page_count": 2}],
-                                       "index_ready": True, "embedding_configured": True, "answer_configured": True})
-        if path == f"{research}/{DOC}/source":
-            self.assertIn("page=2", request.url)
-            return route.fulfill(content_type="text/plain; charset=utf-8", body="风险\n库存上升。")
-        if path == research + "/" + DOC and method == "DELETE":
-            return route.fulfill(status=202)
         if path == "/api/assistant/session":
             self.authenticated = True
             return route.fulfill(status=204)
@@ -140,11 +108,6 @@ class Browser(unittest.TestCase):
             result = {"rows": [{**STOCK, "value": 1000}], "operation": "top_weights", "message": "回归持仓结果"}
             return route.fulfill(content_type="text/event-stream",
                                  body=f"event: result\ndata: {json.dumps(result, ensure_ascii=False)}\n\nevent: done\ndata: {{}}\n\n")
-        if path == "/api/assistant/reports" and method == "POST":
-            return route.fulfill(status=202, json=self.run_data())
-        if path == f"/api/assistant/reports/{RUN}/events":
-            self.report_status = "succeeded"
-            return route.fulfill(content_type="text/event-stream", body="event: done\ndata: {}\n\n")
         if path == "/api/portfolio/export/csv":
             return route.continue_()
         if path in values:
@@ -159,9 +122,9 @@ class Browser(unittest.TestCase):
     def test_ui01_sidebar_navigation_desktop_mobile_and_refresh(self):
         self.visit("/", "持仓总览")
         nav = self.page.get_by_role("navigation")
-        expect(nav.get_by_role("link")).to_have_count(7)
+        expect(nav.get_by_role("link")).to_have_count(5)
         self.page.get_by_role("button", name="收起侧边栏").click()
-        expect(nav.get_by_role("link", name="研报问答")).to_be_visible()
+        expect(nav.get_by_role("link", name="AI小助手")).to_be_visible()
         nav.get_by_role("link", name="自选观察").click()
         expect(self.page).to_have_url(BASE + "/watchlist")
         expect(nav.get_by_role("link", name="自选观察")).to_have_attribute("aria-current", "page")
@@ -300,31 +263,12 @@ class Browser(unittest.TestCase):
 
     def test_ui06_assistant_sign_in_and_sse(self):
         self.authenticated = False
-        self.visit("/portfolio-assistant", "AI 持仓助手")
+        self.visit("/portfolio-assistant", "AI小助手")
         self.page.get_by_label("账本所有者访问令牌").fill("synthetic-credential-" * 3)
         self.page.get_by_role("button", name=re.compile(r"登\s*录")).click()
         self.page.get_by_role("button", name="我当前占比最高的五个持仓是什么？").click()
         expect(self.page.get_by_text("回归持仓结果")).to_be_visible()
         expect(self.page.get_by_text("100%", exact=True)).to_be_visible()
-
-    def test_ui07_research_upload_question_citation_delete(self):
-        self.visit("/research", "研报问答")
-        with self.page.expect_request(lambda req: req.method == "POST" and "/research/documents?" in req.url):
-            self.page.locator("input[type=file]").set_input_files(
-                {"name": "test.pdf", "mimeType": "application/pdf", "buffer": b"%PDF-1.7 synthetic"})
-        expect(self.page.get_by_text("PDF 已接收，等待后台解析。")).to_be_visible()
-        self.page.get_by_role("combobox", name="研报范围").click()
-        self.page.locator(".ant-select-dropdown:visible").get_by_text("回归研报.pdf", exact=True).click()
-        self.page.get_by_role("combobox", name="研报范围").press("Escape")
-        self.page.get_by_label("研报问题").fill("什么风险？")
-        self.page.get_by_role("button", name=re.compile(r"提\s*问")).click()
-        expect(self.page.get_by_text("库存上升。", exact=True)).to_be_visible()
-        self.page.get_by_role("button", name="回归研报.pdf · 第 2 页 · 第 2 行 · 风险").click()
-        expect(self.page.get_by_role("dialog").get_by_text("库存上升。", exact=False)).to_be_visible()
-        self.page.get_by_role("dialog").get_by_role("button", name=re.compile(r"Close|关闭")).click()
-        self.page.get_by_role("button", name=re.compile(r"^删\s*除$")).click()
-        with self.page.expect_request(lambda req: req.method == "DELETE" and req.url.endswith(DOC)):
-            self.page.get_by_role("button", name=re.compile(r"确\s*定")).click()
 
     def test_ui09_theme_persistence_and_auto_refresh(self):
         self.visit("/portfolio", "持仓总览")
@@ -336,14 +280,6 @@ class Browser(unittest.TestCase):
         self.page.get_by_role("switch", name="每 15 秒刷新行情").click()
         with self.page.expect_request("**/api/market/indices"):
             self.page.clock.fast_forward(15000)
-
-    def test_ui08_report_submission_sse_completion_and_history(self):
-        self.visit("/reports", "分析报告")
-        self.page.get_by_label("分析主题").fill("回归主题")
-        self.page.get_by_role("button", name="生成报告").click()
-        expect(self.page.get_by_role("heading", name="已校验报告")).to_be_visible()
-        expect(self.page.get_by_text("持仓数量 · 1 只")).to_be_visible()
-        expect(self.page.get_by_role("button", name="查看")).to_be_visible()
 
 
 if __name__ == "__main__":

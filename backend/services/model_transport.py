@@ -12,7 +12,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from services.langfuse_metadata import export_model
 from services.model_usage import UsageLimit, integer_env, provider_usage
-from services.observability import MODEL_LATENCY, MODEL_TOKENS, event, opaque_ref, report_call_cap, report_limit, usage_store
+from services.observability import MODEL_LATENCY, MODEL_TOKENS, event, opaque_ref, usage_store
 
 
 class ModelError(Exception):
@@ -26,10 +26,10 @@ class ModelBudgetError(ModelError):
 def protect_model_context(payload):
     """Block known deployment secrets and private-key blocks before egress."""
     secrets = [os.getenv(name, "") for name in (
-        "AI_MODEL_API_KEY", "RAG_EMBEDDING_API_KEY", "AI_OWNER_ACCESS_TOKEN", "OBS_METRICS_TOKEN",
-        "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "POSTGRES_PASSWORD", "RAG_POSTGRES_PASSWORD",
+        "AI_MODEL_API_KEY", "AI_OWNER_ACCESS_TOKEN", "OBS_METRICS_TOKEN",
+        "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "POSTGRES_PASSWORD",
     )]
-    for name in ("DATABASE_URL", "OBS_DATABASE_URL", "REPORT_DATABASE_URL", "RAG_DATABASE_URL", "REPORT_BROKER_URL"):
+    for name in ("DATABASE_URL", "OBS_DATABASE_URL"):
         raw = os.getenv(name, "")
         try:
             if password := urlsplit(raw).password:
@@ -58,14 +58,12 @@ async def tracked_attempt(adapter, payload, max_bytes, attempt):
         reserve = integer_env(f"MODEL_{adapter.kind.upper()}_CALL_MAX_MICRO_USD")
     except ValueError:
         raise ModelBudgetError("模型预算配置无效。") from None
-    report_max = report_limit.get()
-    reserve = max(reserve, report_call_cap.get())
-    budget_active = bool(limit or warn or report_max)
+    budget_active = bool(limit or warn)
     if budget_active and (not store or not reserve or (limit and warn > limit)):
         raise ModelBudgetError("模型预算需要 PostgreSQL 和明确的单次费用上界。")
     if store:
         try:
-            await store.reserve(call, adapter.kind, reserve, limit, warn, report_max)
+            await store.reserve(call, adapter.kind, reserve, limit, warn)
         except UsageLimit as exc:
             event("model_budget_denied", kind=adapter.kind)
             raise ModelBudgetError(str(exc)) from None

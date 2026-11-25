@@ -57,7 +57,7 @@ def provider_usage(payload):
 class UsageStore:
     @classmethod
     def load(cls):
-        url = (os.getenv("OBS_DATABASE_URL") or os.getenv("REPORT_DATABASE_URL") or os.getenv("RAG_DATABASE_URL") or "").strip()
+        url = os.getenv("OBS_DATABASE_URL", "").strip()
         if not url.startswith("postgresql+psycopg://"):
             return None
         try:
@@ -82,18 +82,11 @@ class UsageStore:
                 await conn.execute(text("CREATE INDEX IF NOT EXISTS model_usage_task_idx ON model_usage_attempt(task_id)"))
         self.initialized = True
 
-    async def reserve(self, call, kind, reserve, limit, warn, report_max=0):
+    async def reserve(self, call, kind, reserve, limit, warn):
         await self.ensure()
         async with self.db.begin() as conn:
-            if limit or warn or report_max:
+            if limit or warn:
                 await conn.execute(text("SELECT pg_advisory_xact_lock(731552062)"))
-            if report_max:
-                spent = await conn.scalar(text("""
-                    SELECT COALESCE(sum(COALESCE(cost, reserved)), 0)
-                    FROM model_usage_attempt WHERE task_id = :task
-                """), {"task": task_id.get()})
-                if spent + reserve > report_max:
-                    raise UsageLimit("模型调用已达到此报告的预算。")
             if limit or warn:
                 exposure = await conn.scalar(text(
                     f"SELECT COALESCE(sum(COALESCE(cost, reserved)), 0) FROM model_usage_attempt WHERE {TODAY}"

@@ -1,25 +1,45 @@
+import type { Dayjs } from 'dayjs'
+import type { TransactionInput } from '../api/types'
 import React, { useEffect, useRef, useState } from 'react'
 import { Modal, Form, Select, Input, InputNumber, DatePicker, Switch, message } from 'antd'
 import dayjs from 'dayjs'
-import { createTransactionRequestId, txApi } from '../api/client'
+import { apiErrorMessage, createTransactionRequestId, txApi } from '../api/client'
 import { useWorkspace } from '../context/WorkspaceContext'
 import AssetAutoComplete from './AssetAutoComplete'
 
 const { Option } = Select
 
+function marketDate() {
+  return new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10)
+}
+
 export default function QuickTradeModal() {
   const { quickTradeTarget, closeQuickTrade, triggerRefresh } = useWorkspace()
   const [submitting, setSubmitting] = useState(false)
   const inFlight = useRef(false)
-  const attempt = useRef()
-  const [form] = Form.useForm()
+  const attempt = useRef<{ payload: TransactionInput; id: string }>()
+  const [form] = Form.useForm<Omit<TransactionInput, 'date'> & { date: Dayjs }>()
 
   const watchType = Form.useWatch('type', form)
+  const action = Form.useWatch('action', form)
+  const selling = action === 'sell'
+  const dividend = action === 'dividend'
+  const stockTrade = !dividend && watchType === 'stock'
+  const amountRequired = dividend || watchType === 'fund'
 
   useEffect(() => {
     if (!quickTradeTarget) return
     attempt.current = undefined
     form.resetFields()
+    const existing = quickTradeTarget.transaction
+    if (existing) {
+      const { action, date, type, code, name, price, shares, amount, notes, fee } = existing
+      form.setFieldsValue({
+        action: ['buy', 'sell', 'dividend'].includes(action) ? action : undefined,
+        date: dayjs(date), type, code, name, price, shares, amount, notes, fee, sync_portfolio: false,
+      })
+      return
+    }
     form.setFieldsValue({
       type: quickTradeTarget.type || 'stock',
       action: quickTradeTarget.action || 'buy',
@@ -32,7 +52,7 @@ export default function QuickTradeModal() {
           ? Number((quickTradeTarget.price * 100).toFixed(2))
           : undefined,
       fee: 0,
-      date: dayjs(),
+      date: dayjs(marketDate()),
       sync_portfolio: true,
     })
   }, [quickTradeTarget, form])
@@ -40,7 +60,7 @@ export default function QuickTradeModal() {
   const recalcAmount = () => {
     const p = form.getFieldValue('price')
     const s = form.getFieldValue('shares')
-    if (p > 0 && s > 0) {
+    if (p != null && s != null && p > 0 && s > 0) {
       form.setFieldValue('amount', Number((p * s).toFixed(2)))
     }
   }
@@ -55,22 +75,30 @@ export default function QuickTradeModal() {
         const values = await form.validateFields()
         const payload = {
           ...values,
-          date: (values.date || dayjs()).format('YYYY-MM-DD'),
+          ...(values.action === 'dividend' ? { price: undefined, shares: undefined } : {}),
+          date: (values.date || dayjs(marketDate())).format('YYYY-MM-DD'),
           fee: values.fee ?? 0,
           sync_portfolio: !!values.sync_portfolio,
+        }
+        if (values.action === 'sell' && payload.sync_portfolio && payload.date !== marketDate()) {
+          message.error('卖出同步仅支持北京时间当日交易。历史卖出可关闭同步后仅记录流水。')
+          return
         }
         submission = { payload, id: createTransactionRequestId() }
         attempt.current = submission
       }
       setSubmitting(true)
-      const { data: transaction } = await txApi.create(submission.payload, submission.id)
+      const existing = quickTradeTarget?.transaction
+      const { data: transaction } = existing
+        ? await txApi.edit(existing.id, submission.payload, submission.id)
+        : await txApi.create(submission.payload, submission.id)
       attempt.current = undefined
-      message.success(transaction.sync_portfolio ? '交易已入账并自动同步至持仓组合' : '交易流水已记录')
+      message.success(transaction.sync_portfolio ? '交易已入账并自动同步至持仓组合' : existing ? '交易流水已更新' : '交易流水已记录')
       closeQuickTrade()
       triggerRefresh()
     } catch (e) {
       if (typeof e === 'object' && e !== null && 'errorFields' in e) return
-      message.error(e.response?.data?.detail || '操作失败')
+      message.error(apiErrorMessage(e, '操作失败'))
     } finally {
       inFlight.current = false
       setSubmitting(false)
@@ -79,7 +107,7 @@ export default function QuickTradeModal() {
 
   return (
     <Modal
-      title="快捷交易 / 建仓入账"
+      title={quickTradeTarget?.transaction ? "编辑交易流水" : "快捷交易 / 建仓入账"}
       open={!!quickTradeTarget}
       onOk={handleOk}
       confirmLoading={submitting}
@@ -126,14 +154,18 @@ export default function QuickTradeModal() {
         </div>
 
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 12 }}>
-          <Form.Item name="price" label="成交单价 / 净值">
-            <InputNumber style={{ width: '100%' }} min={0} precision={4} onChange={recalcAmount} />
+          <Form.Item name="price" label="成交单价 / 净值" hidden={dividend}
+            rules={stockTrade ? [{ required: true, type: 'number', min: 0.0001, message: '成交单价必须大于 0' }] : []}>
+            <InputNumber style={{ width: '100%' }} min={0.0001} precision={4} onChange={recalcAmount} />
           </Form.Item>
-          <Form.Item name="shares" label="成交股数 / 份额">
-            <InputNumber style={{ width: '100%' }} min={0} precision={2} onChange={recalcAmount} />
+          <Form.Item name="shares" label="成交股数 / 份额" hidden={dividend}
+            rules={stockTrade ? [{ required: true, type: 'number', min: 0.0001,
+              message: selling ? '卖出股数必须大于 0' : '买入股数必须大于 0' }] : []}>
+            <InputNumber style={{ width: '100%' }} min={0.0001} precision={4} onChange={recalcAmount} />
           </Form.Item>
-          <Form.Item name="amount" label="成交金额（元）" rules={[{ required: true }]}>
-            <InputNumber style={{ width: '100%' }} min={0} precision={2} />
+          <Form.Item name="amount" label={dividend ? '分红金额（元）' : '成交金额（元）'}
+            rules={[{ required: amountRequired, type: 'number', min: 0.01 }]}>
+            <InputNumber style={{ width: '100%' }} min={0.01} precision={2} />
           </Form.Item>
         </div>
 
@@ -154,6 +186,7 @@ export default function QuickTradeModal() {
           name="sync_portfolio"
           label="同步更新到「持仓总览」（自动创建或加权更新成本）"
           valuePropName="checked"
+          extra={selling ? '同步前会核对实时账本余额。历史卖出可仅记录流水。' : undefined}
           style={{ marginBottom: 0 }}
         >
           <Switch />
