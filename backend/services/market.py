@@ -52,6 +52,7 @@ def _parse_one(code: str, payload: str) -> Optional[Dict[str, Any]]:
         return {
             "code": code,
             "name": parts[1].strip(),
+            "quote_time": parts[30].strip() or None,
             "price": price,
             "prev_close": prev_close,
             "open": float(parts[5]) if parts[5] else 0.0,

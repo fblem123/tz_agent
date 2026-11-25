@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from threading import Barrier
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
@@ -23,12 +23,13 @@ from main import app  # noqa: E402
 from services.transactions import _market_today, _sync_to_portfolio  # noqa: E402
 from models import Holding, StrategyPreset, Transaction, TransactionRequest, WatchItem  # noqa: E402
 from services.codes import normalize_fund_code, normalize_stock_code  # noqa: E402
+from services.valuation import CHINA_TIME  # noqa: E402
 from services.fund import analyze_fund  # noqa: E402
 from services.market import _parse_one, analyze_stock  # noqa: E402
 
-STOCK = {"code": "sh600036", "name": "测试银行", "price": 12.0, "prev_close": 11.0,
+STOCK = {"quote_time": datetime.now(CHINA_TIME).strftime("%Y%m%d%H%M%S"), "code": "sh600036", "name": "测试银行", "price": 12.0, "prev_close": 11.0,
          "change_pct": 9.09, "pe": 10, "pb": 1, "turnover": 2, "market_cap": 300, "roe": 15}
-FUND = {"code": "000001", "name": "测试基金", "nav": 1.1, "est_change_pct": 2}
+FUND = {"nav_date": datetime.now(CHINA_TIME).date().isoformat(), "code": "000001", "name": "测试基金", "nav": 1.1, "est_change_pct": 2}
 
 
 class Core(unittest.TestCase):
@@ -123,11 +124,13 @@ class Core(unittest.TestCase):
         self.assertEqual(exported["000001"]["name"], "测试基金")
         self.assertEqual(exported["sh600036"]["buy_date"], "2025-01-02")
 
-    def test_core06_demo_idempotence_and_missing_quote_fallback(self):
+    def test_core06_demo_idempotence_and_missing_quote(self):
         self.assertEqual(self.call("POST", "/api/portfolio/demo")["added"], 6)
         self.assertEqual(self.call("POST", "/api/portfolio/demo")["added"], 0)
         row = self.holding("sz300750")
-        self.assertEqual(row["current_value"], row["cost_amount"])
+        self.assertIsNone(row["current_value"])
+        self.assertGreater(row["cost_amount"], 0)
+        self.assertEqual(row["valuation_status"], "missing")
 
     def test_core07_transactions_stock_buy_sell_dividend_and_sync(self):
         base = {"type": "stock", "code": "600036", "name": "测试银行", "action": "buy",
@@ -223,7 +226,6 @@ class Core(unittest.TestCase):
         self.call("POST", "/api/transactions", 422,
                   json={"type": "stock", "code": "600036", "action": "invalid", "date": date.today().isoformat()})
 
-    @unittest.expectedFailure
     def test_def02_holding_type_must_be_valid(self):
         self.call("POST", "/api/portfolio", 422, json={"type": "invalid", "code": "123"})
 
@@ -463,19 +465,77 @@ class Core(unittest.TestCase):
             legacy = create_engine(f"sqlite:///{path}/legacy.db")
             try:
                 with legacy.begin() as conn:
-                    conn.exec_driver_sql("CREATE TABLE transactions (id INTEGER PRIMARY KEY, action TEXT NOT NULL)")
-                    conn.exec_driver_sql("INSERT INTO transactions VALUES (1, 'legacy')")
+                    conn.exec_driver_sql("CREATE TABLE transactions (id INTEGER PRIMARY KEY, action TEXT NOT NULL, type TEXT NOT NULL)")
+                    conn.exec_driver_sql("INSERT INTO transactions VALUES (1, 'legacy', 'stock')")
+                    conn.exec_driver_sql("CREATE TABLE holdings (id INTEGER PRIMARY KEY, type TEXT NOT NULL)")
+                    conn.exec_driver_sql("INSERT INTO holdings VALUES (1, 'legacy_asset')")
                 with patch("database.engine", legacy):
                     init_db()
                     init_db()
                 with self.assertRaises(IntegrityError), legacy.begin() as conn:
-                    conn.exec_driver_sql("INSERT INTO transactions VALUES (2, 'invalid')")
+                    conn.exec_driver_sql("INSERT INTO transactions VALUES (2, 'invalid', 'stock')")
+                with self.assertRaises(IntegrityError), legacy.begin() as conn:
+                    conn.exec_driver_sql("INSERT INTO holdings VALUES (2, 'unknown')")
                 with legacy.begin() as conn:
+                    self.assertEqual(conn.exec_driver_sql("SELECT type FROM holdings").scalar_one(), "legacy_asset")
                     self.assertEqual(conn.exec_driver_sql("SELECT action FROM transactions").scalar_one(), "legacy")
                     conn.exec_driver_sql("UPDATE transactions SET action = 'dividend' WHERE id = 1")
                     self.assertEqual(conn.exec_driver_sql("SELECT action FROM transactions").scalar_one(), "dividend")
             finally:
                 legacy.dispose()
+
+    def test_asset01_invalid_type_rejected_on_all_writes_and_csv_is_atomic(self):
+        self.call("POST", "/api/watchlist", 422, json={"type": "unknown", "code": "600036"})
+        self.call("GET", "/api/watchlist/search?keyword=x&type=unknown", 422)
+        self.call("POST", "/api/transactions", 422, json=self.sale(type="unknown"))
+        valid = self.call("POST", "/api/portfolio", json={"type": "stock", "code": "600036", "shares": 3})
+        self.call("PUT", f"/api/portfolio/{valid['id']}", 422, json={"type": "unknown"})
+        self.call("PUT", f"/api/portfolio/{valid['id']}", 409, json={"type": "fund"})
+        response = self.call("POST", "/api/portfolio/import", 422, files={
+            "file": ("holdings.csv", b"type,code,shares\nstock,600036,10\nunknown,600900,10", "text/csv"),
+        })
+        self.assertIn("第 3 行", response["detail"])
+        self.assertEqual(self.holding("sh600036")["shares"], 3)
+
+    def test_asset02_mix_valued_missing_and_real_zero(self):
+        for item in ({"type": "stock", "code": "600036", "shares": 10, "cost_price": 8},
+                     {"type": "stock", "code": "600900", "shares": 4, "cost_price": 10},
+                     {"type": "fund", "code": "110011", "holding_amount": 100},
+                     {"type": "fund", "code": "000001", "holding_amount": 0, "yield_rate": 0}):
+            self.call("POST", "/api/portfolio", json=item)
+        result = self.call("GET", "/api/portfolio")
+        rows = {row["code"]: row for row in result["holdings"]}
+        self.assertEqual(rows["000001"]["current_value"], 0)
+        self.assertEqual(rows["000001"]["valuation_status"], "available")
+        for code in ("sh600900", "110011"):
+            for field in ("current_value", "total_profit", "day_profit", "weight_pct"):
+                self.assertIsNone(rows[code][field])
+        self.assertEqual(result["summary"]["total_assets"], 120)
+        self.assertEqual(result["summary"]["total_profit"], 40)
+        self.assertEqual(result["summary"]["total_profit_rate"], 50)
+        self.assertEqual(result["summary"]["unvalued_count"], 2)
+        self.assertEqual(result["summary"]["valuation_status"], "partial")
+
+    def test_asset03_all_missing_has_null_totals_and_stale_quote_is_not_used(self):
+        self.call("POST", "/api/portfolio", json={"type": "stock", "code": "600036", "shares": 5, "cost_price": 9})
+        with patch("routers.portfolio.fetch_stocks", AsyncMock(return_value={
+            "sh600036": {**STOCK, "quote_time": "20010101153000"}
+        })):
+            result = self.call("GET", "/api/portfolio")
+        self.assertEqual(result["holdings"][0]["quote_status"], "stale")
+        for field in ("total_assets", "total_profit", "today_profit", "total_profit_rate"):
+            self.assertIsNone(result["summary"][field])
+        self.assertEqual(result["summary"]["total_cost"], 45)
+        self.assertEqual(result["summary"]["valuation_status"], "missing")
+
+    def test_asset04_direct_database_writes_affected_tables(self):
+        for statement in (
+            "INSERT INTO holdings(type,code) VALUES ('unknown','X')",
+            "INSERT INTO watchlist(type,code) VALUES ('unknown','X')",
+            "INSERT INTO transactions(type,code,action,date) VALUES ('unknown','X','buy','2025-01-01')",
+        ):
+            with self.assertRaises(IntegrityError), SessionLocal.begin() as db:
+                db.execute(text(statement))
 
 
 if __name__ == "__main__":

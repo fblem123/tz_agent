@@ -112,7 +112,8 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert final["steps"]["scope"]["attempt"] == 2 and final["step_no"] == 7
                 assert final["model_calls"] == 2 and final["tool_calls"] == 2 and final["reserved"] == 50
                 report = final["report"]
-                assert next(item["value"] for item in report["metrics"] if item["id"] == "valuation_total") == 125.75
+                assert next(item["value"] for item in report["metrics"] if item["id"] == "valuation_total") is None
+                assert next(item["value"] for item in report["metrics"] if item["id"] == "unvalued") == 1
                 assert report["citations"][0]["quote"] == "Risk: inventory increased."
                 assert report["data_cutoff"]["portfolio"] and report["data_cutoff"]["research_retrieved_at"]
                 events = client.get(f"{base}/{run_id}/events")

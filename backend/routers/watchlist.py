@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from database import get_db
 from models import WatchItem
+from services.asset_types import AssetType
 from services.codes import normalize_asset_code, normalize_fund_code, normalize_stock_code
 from services.fund import analyze_fund, fetch_funds, search_fund
 from services.market import analyze_stock, fetch_stocks, search_stock
@@ -14,7 +15,7 @@ router = APIRouter(prefix="/api/watchlist", tags=["watchlist"])
 
 
 class WatchCreate(BaseModel):
-    type: str        # 'stock' | 'fund'
+    type: AssetType
     code: str
     name: Optional[str] = None
 
@@ -28,15 +29,13 @@ async def list_watchlist(db: Session = Depends(get_db)):
 
     stock_data = await fetch_stocks(stock_codes) if stock_codes else {}
     fund_data = await fetch_funds(fund_codes) if fund_codes else {}
+    markets = {AssetType.STOCK: stock_data, AssetType.FUND: fund_data}
 
     result = []
     for i in items:
         norm = normalize_asset_code(i.type, i.code)
-        market = (
-            stock_data.get(norm) or stock_data.get(i.code) or {}
-            if i.type == "stock"
-            else fund_data.get(norm) or fund_data.get(i.code) or {}
-        )
+        quotes = markets.get(i.type, {})
+        market = quotes.get(norm) or quotes.get(i.code) or {}
         row = {
             "id": i.id,
             "type": i.type,
@@ -95,7 +94,7 @@ async def stock_analysis(code: str, days: int = Query(60, ge=20, le=200)):
 
 
 @router.get("/search")
-async def search(keyword: str, type: str = "stock"):
+async def search(keyword: str, type: AssetType = AssetType.STOCK):
     if type == "fund":
         return await search_fund(keyword)
     return await search_stock(keyword)

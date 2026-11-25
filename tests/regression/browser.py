@@ -35,6 +35,7 @@ class Browser(unittest.TestCase):
         self.page.set_default_timeout(5000)
         self.errors, self.requests, self.unexpected = [], [], []
         self.authenticated = True
+        self.missing_valuation = False
         self.trade_keys = []
         self.trade_payloads = []
         self.sync_keys = []
@@ -91,6 +92,21 @@ class Browser(unittest.TestCase):
             "/api/assistant/reports": {"enabled": True, "runs": []},
             f"/api/assistant/reports/{RUN}": self.run_data(),
         }
+        if path == "/api/portfolio" and method == "GET" and self.missing_valuation:
+            if self.missing_valuation == "partial":
+                return route.fulfill(json={
+                    "holdings": [STOCK, {"id": 2, "code": "110011", "name": "回归基金", "type": "fund",
+                                        "valuation_status": "missing", "current_value": None}],
+                    "summary": {**DEMO["summary"], "fund_assets": None, "unvalued_count": 1,
+                                "valuation_status": "partial"},
+                })
+            return route.fulfill(json={
+                "holdings": [{**STOCK, "current_value": None, "total_profit": None, "weight_pct": None,
+                              "valuation_status": "missing", "market": {}}],
+                "summary": {"total_assets": None, "total_profit": None, "today_profit": None,
+                            "total_cost": 900, "unvalued_count": 1, "unvalued_profit_count": 1,
+                            "unvalued_today_count": 1, "valuation_status": "missing"},
+            })
         if path == "/api/transactions/1" and method == "PUT":
             return route.fulfill(json={**STOCK, **request.post_data_json, "sync_portfolio": False})
         if path == "/api/transactions/import" and method == "POST":
@@ -267,6 +283,20 @@ class Browser(unittest.TestCase):
         self.assertEqual(imported.value.post_data_json, {"transactions": payload})
         self.assertTrue(imported.value.headers.get("idempotency-key"))
         expect(self.page.get_by_text("已导入 1 笔交易")).to_be_visible()
+
+    def test_ui14_missing_valuation_is_not_displayed_as_zero(self):
+        self.missing_valuation = True
+        self.visit("/portfolio", "持仓总览")
+        expect(self.page.get_by_text("1 项暂缺估值", exact=True)).to_be_visible()
+        row = self.page.get_by_role("row").filter(has_text="回归银行")
+        expect(row.get_by_text("暂缺估值", exact=True)).to_be_visible()
+        expect(row.get_by_text("仓位 —", exact=True)).to_be_visible()
+        expect(self.page.get_by_text("¥0.00", exact=True)).to_have_count(0)
+        self.missing_valuation = "partial"
+        self.page.reload()
+        expect(self.page.get_by_text("已估值资产小计", exact=True)).to_be_visible()
+        expect(self.page.get_by_text(re.compile(r"基金 —$"))).to_be_visible()
+        expect(self.page.get_by_role("row").filter(has_text="回归基金").get_by_text("暂缺估值", exact=True)).to_be_visible()
 
     def test_ui06_assistant_sign_in_and_sse(self):
         self.authenticated = False

@@ -3,9 +3,10 @@ from datetime import date
 from decimal import Decimal
 from enum import Enum
 from math import isfinite
-from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from services.asset_types import AssetType
 
 
 class TradeAction(str, Enum):
@@ -21,7 +22,7 @@ ALLOWED_ACTIONS = ", ".join(f"'{action.value}'" for action in TradeAction)
 class TransactionCreate(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False, extra="forbid")
 
-    type: Literal["stock", "fund"]
+    type: AssetType
     code: str
     name: str | None = None
     action: TradeAction

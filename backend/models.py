@@ -1,11 +1,13 @@
 from sqlalchemy import Column, Integer, String, Float, Date, DateTime, JSON, Text, CheckConstraint
 from sqlalchemy.sql import func
 from database import Base
+from services.asset_types import ASSET_TYPE_VALUES
 from services.transaction_rules import ACTION_CONSTRAINT, ALLOWED_ACTIONS
 
 
 class Holding(Base):
     __tablename__ = "holdings"
+    __table_args__ = (CheckConstraint(f"type IN ({ASSET_TYPE_VALUES})", name="ck_holdings_asset_type"),)
 
     id = Column(Integer, primary_key=True, index=True)
     type = Column(String(10), nullable=False)   # 'stock' | 'fund'
@@ -24,7 +26,10 @@ class Holding(Base):
 
 class Transaction(Base):
     __tablename__ = "transactions"
-    __table_args__ = (CheckConstraint(f"action IN ({ALLOWED_ACTIONS})", name=ACTION_CONSTRAINT),)
+    __table_args__ = (
+        CheckConstraint(f"action IN ({ALLOWED_ACTIONS})", name=ACTION_CONSTRAINT),
+        CheckConstraint(f"type IN ({ASSET_TYPE_VALUES})", name="ck_transactions_asset_type"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     type = Column(String(10), nullable=False)    # 'stock' | 'fund'
@@ -43,6 +48,7 @@ class Transaction(Base):
 
 class WatchItem(Base):
     __tablename__ = "watchlist"
+    __table_args__ = (CheckConstraint(f"type IN ({ASSET_TYPE_VALUES})", name="ck_watchlist_asset_type"),)
 
     id = Column(Integer, primary_key=True, index=True)
     type = Column(String(10), nullable=False)   # 'stock' | 'fund'

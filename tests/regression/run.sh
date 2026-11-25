@@ -29,7 +29,7 @@ export PG_TEST_PORT=$TEST_PG_PORT OBS_TEST_PG=$TEST_PG_PORT
 export REDIS_TEST_PORT=$(docker port "$redis" 6379 | awk -F: '{print $NF}')
 export OBS_TEST_REDIS=$REDIS_TEST_PORT
 
-suites=(core assistant assistant_disconnect pdf_rag text_rag report_agent telemetry)
+suites=(core asset_audit assistant assistant_disconnect pdf_rag text_rag report_agent telemetry)
 pids=()
 for suite in "${suites[@]}"; do
   "$python_bin" "tests/regression/$suite.py" >"$logs/$suite.log" 2>&1 &

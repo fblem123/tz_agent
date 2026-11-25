@@ -125,7 +125,7 @@ export function AssetIdentity({ name, code, type, onClick }) {
               fontWeight: 500,
             }}
           >
-            {type === 'fund' ? '基金' : '股票'}
+            {type === 'fund' ? '基金' : type === 'stock' ? '股票' : '未知资产类型'}
           </span>
         )}
       </div>

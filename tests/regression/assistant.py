@@ -63,7 +63,7 @@ china = timezone(timedelta(hours=8))
 timestamp = datetime.now(china).strftime("%Y%m%d%H%M%S")
 stale = (datetime.now(china) - timedelta(days=10)).strftime("%Y%m%d%H%M%S")
 stock = AsyncMock(return_value={"sh600036": {"price": 20, "quote_time": timestamp}, "sh600900": {"price": 50, "quote_time": stale}})
-fund = AsyncMock(return_value={})
+fund = AsyncMock(return_value={"000001": {"nav": 1.3, "nav_date": datetime.now(china).date().isoformat()}})
 with patch.object(assistant_portfolio, "fetch_stocks", stock), patch.object(assistant_portfolio, "fetch_funds", fund), TestClient(app) as client:
     app.state.assistant_industries = {"stock:sh600036": "银行"}
     with SessionLocal() as db:
@@ -71,6 +71,7 @@ with patch.object(assistant_portfolio, "fetch_stocks", stock), patch.object(assi
             Holding(type="stock", code="sh600036", shares=10),
             Holding(type="stock", code="sh600900", shares=400),
             Holding(type="fund", code="000001", holding_amount=600),
+            Holding(type="fund", code="110011", holding_amount=300),
         ])
         db.commit()
     login(client)
@@ -79,13 +80,13 @@ with patch.object(assistant_portfolio, "fetch_stocks", stock), patch.object(assi
     assert client.post("/api/assistant/query", content=b"x" * 8193, headers={"Content-Type":"application/json"}).status_code == 413
     ranking = events(client, "top_weights")
     assert "done" in ranking and [row["weight_pct"] for row in ranking["result"]["rows"]] == [75, 25]
-    assert ranking["result"]["unvalued_count"] == 1
+    assert ranking["result"]["unvalued_count"] == 2
     missing = events(client, "missing_quotes")["result"]
     assert {row["quote_status"] for row in missing["rows"]} == {"missing", "stale"}
     assert missing["quote_coverage"][0]["newest"].startswith(timestamp[:4])
     industry = events(client, "industry_summary")["result"]
     assert [row["industry"] for row in industry["rows"]] == [None, "银行"]
-    assert industry["missing_field_counts"]["industry"] == 2
+    assert industry["missing_field_counts"]["industry"] == 3
     assert events(client, "risk")["result"]["rows"] == []
     assert events(client, "injected")["error"]["code"] == "model_failed"
     assert events(client, "failure")["error"]["code"] == "model_failed"

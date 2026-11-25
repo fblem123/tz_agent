@@ -1,6 +1,6 @@
 # 项目回归
 
-用例明细见 [cases.csv](cases.csv)，实测结论见 [report.txt](report.txt)。
+用例明细见 [cases.csv](cases.csv)。初次全项目回归见 [report.txt](report.txt)，本轮资产类型、估值及交易复测见 [asset-valuation-report.txt](asset-valuation-report.txt)。
 
 ## 后端、任务与恢复
 
@@ -46,3 +46,18 @@ PostgreSQL 复测请向 `CORE_REGRESSION_DATABASE_URL` 提供一个全新且空�
 `PUT /api/transactions/{id}` 用同一交易模型完整替换未同步流水，传入 `sync_portfolio: true` 可在同一事务更新持仓；已同步流水返回 409。`POST /api/transactions/import` 接收 JSON `{"transactions":[...]}`，每批 1–100 笔，默认仅记流水，整批校验及提交。两者都需要 `Idempotency-Key`。批量请求按输入顺序执行。
 
 新表带方向 CHECK。旧 SQLite 表启动时增量安装写入触发器，旧 PostgreSQL 表增量增加 CHECK NOT VALID，旧记录仍可查阅并通过编辑未同步流水纠正。部署前可用 `SELECT id, action FROM transactions WHERE action NOT IN ('buy','sell','dividend');` 盘点旧记录。无需在升级时自动更改记录；回滚应用保留约束，避免非法方向重新写入。
+
+## 资产类型与缺失估值
+
+资产类型固定为 `stock`（股票与场内 ETF）和 `fund`（场外基金）。非法类型由 API 拒绝，持仓 CSV 有非法类型时整批回滚。新库使用 CHECK，旧 SQLite 启动时安装 INSERT / UPDATE 触发器，旧 PostgreSQL 启动时添加 CHECK NOT VALID。旧非法类型记录保留，读取时标记为未知类型。
+
+股票市值使用股数乘以有效价格。基金账本目前以登记金额维护，有有效净值时以该金额作为估值。基金成本仍按登记金额和登记收益率推算。价格、净值或时间缺失及行情失效时，持仓保留，市值、盈亏和占比返回 `null`。行情有效期按 96 小时计算，基金从净值日结束起算。这个口径没有使用交易日历。部分缺失时金额是已知小计，仓位以可估值金额为分母，组合收益率以可比较成本为分母。全量缺失返回 `null`，空组合返回零。
+
+升级顺序为停止账本写入、制作可验证的备份、在隔离环境恢复并审计，然后按原部署方式更新应用。启动应用会自动安装约束。生产使用前备份恢复命令见 [部署说明](../../docs/observability-deployment.md#备份与隔离恢复)。审计脚本仅输出汇总，用法如下。
+
+```bash
+.venv/bin/python scripts/audit_ledger.py --sqlite /path/to/restored/investment.db
+.venv/bin/python scripts/audit_ledger.py --pg-container restored-ledger --database tzagent
+```
+
+审计按标准化代码核对已同步流水和当前数量。它假设期初数量为零，因此输出的差额和重复候选需要人工与期初快照、成交确认、补录时间及费用单据核对。同日同量交易可以是独立成交。重算前还需确认成本法及手续费、分红、拆分等公司行动规则。脚本不改动记录。应用回滚可保留已安装的写入约束，避免旧程序再次写入非法类型。若需要回到升级前的数据状态，应先核对备份截止时间和升级后新增交易，再在隔离环境恢复。

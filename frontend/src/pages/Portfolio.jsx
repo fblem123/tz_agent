@@ -210,8 +210,10 @@ export default function Portfolio() {
   const pnlBarOption = useMemo(() => {
     if (!holdings.length) return null
     const sorted = [...holdings]
+      .filter((h) => h.total_profit != null)
       .sort((a, b) => (a.total_profit || 0) - (b.total_profit || 0))
       .slice(-8)
+    if (!sorted.length) return null
     const axisColor = isDark ? '#334155' : '#e2e8f0'
     const labelColor = isDark ? '#94a3b8' : '#475569'
     const upColor = isDark ? '#fb7185' : '#e11d48'
@@ -287,14 +289,14 @@ export default function Portfolio() {
       dataIndex: 'current_value',
       align: 'right',
       width: 135,
-      sorter: (a, b) => (a.current_value || 0) - (b.current_value || 0),
+      sorter: (a, b) => (a.current_value ?? -Infinity) - (b.current_value ?? -Infinity),
       render: (v, r) => (
         <div>
           <div style={{ fontWeight: 600 }}>
-            <MoneyText value={v} />
+            {v == null ? '暂缺估值' : <MoneyText value={v} />}
           </div>
           <div className="num-mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-            仓位 {r.weight_pct?.toFixed(1) || '0.0'}%
+            {r.weight_pct == null ? '仓位 —' : `仓位 ${r.weight_pct.toFixed(1)}%`}
           </div>
         </div>
       ),
@@ -428,7 +430,7 @@ export default function Portfolio() {
         <div className="kpi-card">
           <div className="kpi-label">
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              组合净资产总值
+              {summary.unvalued_count ? '已估值资产小计' : '组合净资产总值'}
               <span
                 style={{ cursor: 'pointer', color: 'var(--text-muted)' }}
                 onClick={togglePrivacy}
@@ -437,10 +439,12 @@ export default function Portfolio() {
                 {privacyMode ? <EyeInvisibleOutlined /> : <EyeOutlined />}
               </span>
             </span>
-            <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>实时估值汇总</span>
+            <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+              {summary.unvalued_count ? `${summary.unvalued_count} 项暂缺估值` : '实时估值汇总'}
+            </span>
           </div>
           <div className="kpi-value num-mono">
-            {privacyMode
+            {summary.total_assets == null && holdings.length ? '暂缺估值' : privacyMode
               ? '¥ ****'
               : `¥${(summary.total_assets || 0).toLocaleString('zh-CN', {
                   minimumFractionDigits: 2,
@@ -449,18 +453,18 @@ export default function Portfolio() {
           </div>
           <div className="kpi-foot">
             <span>
-              投入本金 <MoneyText value={summary.total_cost || 0} />
+              投入本金 <MoneyText value={summary.total_cost} />
             </span>
           </div>
         </div>
 
         <div className="kpi-card">
           <div className="kpi-label">
-            <span>持有累计盈亏</span>
-            <ChangePill value={summary.total_profit_rate || 0} />
+            <span>{summary.unvalued_profit_count ? '已知累计盈亏小计' : '持有累计盈亏'}</span>
+            <ChangePill value={summary.total_profit_rate} />
           </div>
           <div className={`kpi-value num-mono ${(summary.total_profit || 0) >= 0 ? 'text-up' : 'text-down'}`}>
-            {privacyMode
+            {summary.total_profit == null && holdings.length ? '暂缺数据' : privacyMode
               ? `${(summary.total_profit || 0) >= 0 ? '+' : '-'}¥ ****`
               : `${(summary.total_profit || 0) >= 0 ? '+' : '-'}¥${Math.abs(
                   summary.total_profit || 0
@@ -471,21 +475,21 @@ export default function Portfolio() {
           </div>
           <div className="kpi-foot">
             <span>
-              股票 <SignedMoney value={summary.stock_total || 0} />
+              股票 <SignedMoney value={summary.stock_total} />
             </span>
             <span>
-              基金 <SignedMoney value={summary.fund_total || 0} />
+              基金 <SignedMoney value={summary.fund_total} />
             </span>
           </div>
         </div>
 
         <div className="kpi-card">
           <div className="kpi-label">
-            <span>今日预估盈亏</span>
+            <span>{summary.unvalued_today_count ? '已知今日盈亏小计' : '今日预估盈亏'}</span>
             <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>盘中动态计算</span>
           </div>
           <div className={`kpi-value num-mono ${(summary.today_profit || 0) >= 0 ? 'text-up' : 'text-down'}`}>
-            {privacyMode
+            {summary.today_profit == null && holdings.length ? '暂缺数据' : privacyMode
               ? `${(summary.today_profit || 0) >= 0 ? '+' : '-'}¥ ****`
               : `${(summary.today_profit || 0) >= 0 ? '+' : '-'}¥${Math.abs(
                   summary.today_profit || 0
@@ -496,10 +500,10 @@ export default function Portfolio() {
           </div>
           <div className="kpi-foot">
             <span>
-              股票 <SignedMoney value={summary.stock_today || 0} />
+              股票 <SignedMoney value={summary.stock_today} />
             </span>
             <span>
-              基金 <SignedMoney value={summary.fund_today || 0} />
+              基金 <SignedMoney value={summary.fund_today} />
             </span>
           </div>
         </div>
@@ -527,10 +531,10 @@ export default function Portfolio() {
           </div>
           <div className="kpi-foot" style={{ justifyContent: 'space-between' }}>
             <span>
-              <span style={{ color: '#f59e0b', marginRight: 4 }}>●</span>股票 {stockRatio}%
+              <span style={{ color: '#f59e0b', marginRight: 4 }}>●</span>股票 {totalAssets > 0 && summary.stock_assets != null ? `${stockRatio}%` : '—'}
             </span>
             <span>
-              <span style={{ color: '#2563eb', marginRight: 4 }}>●</span>基金 {fundRatio}%
+              <span style={{ color: '#2563eb', marginRight: 4 }}>●</span>基金 {totalAssets > 0 && summary.fund_assets != null ? `${fundRatio}%` : '—'}
             </span>
           </div>
         </div>

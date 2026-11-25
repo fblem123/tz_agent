@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from database import get_db
 from models import Transaction
 from services import transactions
+from services.asset_types import AssetType
 from services.transaction_rules import TradeAction, TransactionBatch, TransactionCreate
 
 router = APIRouter(prefix="/api/transactions", tags=["transactions"])
@@ -17,7 +18,7 @@ RequestKey = Annotated[UUID, Header(alias="Idempotency-Key")]
 
 @router.get("")
 def list_transactions(
-    type: Optional[str] = Query(None),
+    type: AssetType | None = Query(None),
     action: TradeAction | None = Query(None),
     keyword: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),
