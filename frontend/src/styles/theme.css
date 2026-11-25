@@ -700,3 +700,14 @@ body {
     padding-inline: 12px;
   }
 }
+
+.workspace-cover-link {
+  display: inline-flex;
+  padding: 4px 12px;
+  border-radius: 6px;
+  background: #2357d9;
+  color: white;
+  text-decoration: none;
+}
+
+.workspace-cover-link:hover { color: white; background: #1a46ba; }

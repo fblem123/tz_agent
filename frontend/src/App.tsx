@@ -1,4 +1,4 @@
-import { Routes, Route, Navigate, NavLink, Link, useMatch } from 'react-router-dom'
+import { Routes, Route, Navigate, NavLink, useMatch } from 'react-router-dom'
 import { lazy, Suspense, useState } from 'react'
 import { Alert, ConfigProvider, theme as antdTheme, Button, Space, Spin, Switch, Tooltip } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
@@ -105,7 +105,7 @@ export default function App() {
       <div className="app-shell">
         {/* 左侧可折叠现代工作台导航栏 */}
         <aside className={`app-sider ${siderCollapsed ? 'collapsed' : ''}`}>
-          <Link className="brand-header workspace-brand-link" to="/" aria-label="智仓 Pro 首页">
+          <a className="brand-header workspace-brand-link" href="/" aria-label="智仓 Pro 首页">
             <div className="brand-logo">α</div>
             {!siderCollapsed && (
               <div>
@@ -113,7 +113,7 @@ export default function App() {
                 <div className="brand-sub">ALPHA RESEARCH DESK</div>
               </div>
             )}
-          </Link>
+          </a>
 
           <nav className="nav-list" id="workspace-navigation" aria-label="工作台导航">
             {!siderCollapsed && <div className="nav-section-label">投研工作区</div>}
@@ -229,8 +229,8 @@ export default function App() {
                 type="info"
                 message="登录后使用工作台"
                 description="持仓、交易、自选和 AI小助手需要登录后使用。"
-                action={<Link className="workspace-cover-link"
-                  to={`/?action=login&next=${encodeURIComponent(activeNav.path)}`}>前往登录</Link>}
+                action={<a className="workspace-cover-link"
+                  href={`/?action=login&next=${encodeURIComponent(activeNav.path)}`}>前往登录</a>}
               />
             )}
             {access === 'error' && <Alert showIcon type="error" message="暂时无法检查访问权限，请刷新重试。" />}

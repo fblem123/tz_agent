@@ -172,7 +172,7 @@ class Browser(unittest.TestCase):
         self.workspace_guest = True
         self.page.goto(BASE + "/", wait_until="domcontentloaded")
         expect(self.page.get_by_role("heading", name=re.compile("让投资账本"))).to_be_visible()
-        self.page.get_by_role("button", name="注册账号").click()
+        self.page.get_by_role("link", name="注册账号").click()
         dialog = self.page.get_by_role("dialog", name="注册个人工作台")
         dialog.get_by_label("用户名").fill("new.user")
         dialog.get_by_label("密码", exact=True).fill("fixture-long-password")
@@ -193,6 +193,19 @@ class Browser(unittest.TestCase):
         self.assertEqual(self.page.evaluate("document.documentElement.scrollWidth"), 390)
         self.page.get_by_role("link", name="进入工作台").click()
         expect(self.page.get_by_role("heading", name="持仓总览", exact=True)).to_be_visible()
+
+    def test_ui19_cover_is_styled_without_javascript(self):
+        with self.browser.new_context(java_script_enabled=False, viewport={"width": 390, "height": 844}) as context:
+            page = context.new_page()
+            page.goto(BASE + "/", wait_until="domcontentloaded")
+            title = page.get_by_role("heading", name=re.compile("让投资账本"))
+            expect(title).to_be_visible()
+            expect(title).to_have_css("color", "rgb(20, 35, 66)")
+            expect(page.get_by_role("link", name="登录工作台")).to_be_visible()
+            expect(page.get_by_role("link", name="注册账号")).to_be_visible()
+            expect(page.get_by_role("link", name="进入工作台")).not_to_be_visible()
+            page.goto(BASE + "/portfolio-assistant", wait_until="domcontentloaded")
+            expect(title).to_have_count(0)
 
     def test_ui17_mcp_token_available_from_assistant(self):
         self.mcp_enabled = True

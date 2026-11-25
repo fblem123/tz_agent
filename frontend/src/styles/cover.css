@@ -1,3 +1,10 @@
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  font: 14px -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
 .cover-page {
   min-height: 100vh;
   background: #fbfcfe;
@@ -51,9 +58,7 @@
 .cover-header-nav { gap: 24px; }
 .cover-header-nav a { color: #425571; text-decoration: none; }
 
-.cover-page button { font: inherit; cursor: pointer; }
-.cover-page a:focus-visible,
-.cover-page button:focus-visible {
+.cover-page a:focus-visible {
   outline: 3px solid #7195ec;
   outline-offset: 3px;
 }
@@ -212,16 +217,7 @@
 .cover-features p { margin: 0; color: #4f627e; }
 .cover-form-loading { padding: 20px 44px; color: #425571; }
 
-.workspace-cover-link {
-  display: inline-flex;
-  padding: 4px 12px;
-  border-radius: 6px;
-  background: #2357d9;
-  color: white;
-  text-decoration: none;
-}
-
-.workspace-cover-link:hover { color: white; background: #1a46ba; }
+.cover-form-loading:empty, .cover-page [hidden] { display: none; }
 
 @media (max-width: 760px) {
   .cover-width { width: calc(100% - 40px); }

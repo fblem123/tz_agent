@@ -61,13 +61,16 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 def main():
-    base, release, previous_file, current_file, assets_dir = sys.argv[1:]
+    base, release, previous_file, cover_file, workspace_file, assets_dir = sys.argv[1:]
     previous = asset_names(Path(previous_file).read_text())
-    current = asset_names(Path(current_file).read_text())
-    for path in ("/", "/portfolio-assistant"):
+    current = set()
+    for path, file in (("/", cover_file), ("/portfolio-assistant", workspace_file)):
+        expected = asset_names(Path(file).read_text())
+        current.update(expected)
         status, headers, body = check(base, path)
         assert status == 200 and headers["X-Tzagent-Release"] == release, (path, status)
-        assert headers["Cache-Control"] == "no-store" and asset_names(body.decode()) == current, path
+        assert headers["Cache-Control"] == "no-store" and asset_names(body.decode()) == expected, path
+        assert ("让投资账本".encode() in body) == (path == "/"), path
     for name in previous | current:
         status, headers, body = check(base, "/assets/" + name)
         assert status == 200 and body and headers.get_content_type() != "text/html", name

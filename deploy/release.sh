@@ -93,17 +93,19 @@ done
 curl -fsS --max-time 5 "$api_url/health" >"$scratch/health.json"
 curl -fsS --max-time 5 "$api_url/openapi.json" >"$scratch/openapi.json"
 curl -fsS --max-time 5 "$web_url/portfolio-assistant" >"$scratch/new.html"
+curl -fsS --max-time 5 "$web_url/" >"$scratch/new-cover.html"
 curl -fsS --max-time 5 "$domain/" >"$scratch/previous.html"
+curl -fsS --max-time 5 "$domain/portfolio-assistant" >>"$scratch/previous.html"
+cat "$scratch/new-cover.html" "$scratch/new.html" >"$scratch/new-entries.html"
 
 # Serve the assets referenced by both old and new HTML before changing either route.
 asset_root="$asset_volume/tzagent-release-assets"
 install -d -m 0755 "$asset_root" "$asset_root/assets"
 mkdir "$scratch/assets"
 docker cp "$web:/usr/share/nginx/html/assets/." "$scratch/assets"
-python3 "$scratch/deploy/publish_assets.py" "$asset_root" "$scratch/assets" "$scratch/previous.html" "$scratch/new.html"
+python3 "$scratch/deploy/publish_assets.py" "$asset_root" "$scratch/assets" "$scratch/previous.html" "$scratch/new-entries.html"
 python3 - "$scratch" <<'PY'
 import json
-import re
 import sys
 from pathlib import Path
 root = Path(sys.argv[1])
@@ -113,8 +115,8 @@ from verify_release import check_contract
 assert json.loads((root / "health.json").read_text())["status"] == "ok"
 paths = json.loads((root / "openapi.json").read_text())["paths"]
 check_contract(paths)
-entry = re.search(r'<script[^>]+src="/assets/([^"]+)"', (root / "new.html").read_text()).group(1)
-assert "让投资账本".encode() in (root / "assets" / entry).read_bytes()
+assert "让投资账本" in (root / "new-cover.html").read_text()
+assert "让投资账本" not in (root / "new.html").read_text()
 assert any("AI小助手".encode() in asset.read_bytes() for asset in (root / "assets").glob("*.js"))
 PY
 
@@ -137,7 +139,7 @@ cmp -s "$config" "$release/Caddyfile.before" || { echo "Gateway configuration ch
 switched=1
 cat "$release/Caddyfile.next" >"$config"
 docker exec "$gateway" caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile >"$release/caddy-reload.log" 2>&1
-python3 "$scratch/deploy/verify_release.py" "$domain" "$id" "$scratch/previous.html" "$scratch/new.html" "$scratch/assets"
+python3 "$scratch/deploy/verify_release.py" "$domain" "$id" "$scratch/previous.html" "$scratch/new-cover.html" "$scratch/new.html" "$scratch/assets"
 published=1
 printf '%s\n' "$id" > "$release/active"
 printf 'Released %s. Previous upstreams kept available. Release files: %s\n' "$id" "$release"

@@ -30,6 +30,8 @@ npm --prefix frontend run dev -- --host 127.0.0.1 --port 5173
 启动后访问：`http://127.0.0.1:5173/`（API 文档位于 `http://127.0.0.1:8000/docs`）。
 运行 `npm --prefix frontend run typecheck` 可单独检查类型，`npm --prefix frontend run build` 会先检查类型，再生成生产包。
 
+首页 `/` 由静态 HTML 和内联样式直接渲染。登录或注册时才加载表单组件，进入工作台时加载独立入口 `workspace.html`。发布脚本同时验证两个入口及其静态资源，工作台路由由 Nginx 回退到 `workspace.html`。
+
 ## 资产类型与估值
 
 持仓、自选和交易账本使用 `stock`（股票、场内 ETF）或 `fund`（场外基金）。持仓 CSV 中的 `type` 列使用这两个固定值。非法类型会拒绝写入。
