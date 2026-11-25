@@ -198,6 +198,8 @@ class Browser(unittest.TestCase):
         with self.browser.new_context(java_script_enabled=False, viewport={"width": 390, "height": 844}) as context:
             page = context.new_page()
             page.goto(BASE + "/", wait_until="domcontentloaded")
+            expect(page).to_have_title("智仓工作台")
+            expect(page.get_by_role("link", name="智仓首页")).to_have_text("α 智仓")
             title = page.get_by_role("heading", name=re.compile("让投资账本"))
             expect(title).to_be_visible()
             expect(title).to_have_css("color", "rgb(20, 35, 66)")
@@ -205,6 +207,7 @@ class Browser(unittest.TestCase):
             expect(page.get_by_role("link", name="注册账号")).to_be_visible()
             expect(page.get_by_role("link", name="进入工作台")).not_to_be_visible()
             page.goto(BASE + "/portfolio-assistant", wait_until="domcontentloaded")
+            expect(page).to_have_title("智仓工作台")
             expect(title).to_have_count(0)
 
     def test_ui20_cover_preview_follows_mouse_and_respects_reduced_motion(self):

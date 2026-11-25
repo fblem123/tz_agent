@@ -105,11 +105,11 @@ export default function App() {
       <div className="app-shell">
         {/* 左侧可折叠现代工作台导航栏 */}
         <aside className={`app-sider ${siderCollapsed ? 'collapsed' : ''}`}>
-          <a className="brand-header workspace-brand-link" href="/" aria-label="智仓 Pro 首页">
+          <a className="brand-header workspace-brand-link" href="/" aria-label="智仓首页">
             <div className="brand-logo">α</div>
             {!siderCollapsed && (
               <div>
-                <div className="brand-title">智仓 Pro</div>
+                <div className="brand-title">智仓</div>
                 <div className="brand-sub">ALPHA RESEARCH DESK</div>
               </div>
             )}
