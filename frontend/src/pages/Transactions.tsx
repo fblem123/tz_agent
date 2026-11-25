@@ -1,10 +1,9 @@
 import type { TableColumnsType } from 'antd'
 import type { Transaction, TransactionAction, TransactionFilters } from '../api/types'
-import React, { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import {
   Table,
   Button,
-  Form,
   Modal,
   Input,
   Select,

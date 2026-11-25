@@ -60,3 +60,7 @@ docker compose up -d --build
 ## 日志、预算及备份
 
 API 返回可关联的 `X-Request-ID`，内部指标使用独立 Bearer 令牌。模型用量保存到 PostgreSQL，费用以供应商实际返回字段为准；未确认费用继续占用其预留额度。Langfuse 可选，只接收元数据。配置见 [.env.observability.example](.env.observability.example)。部署、预算、备份恢复和回滚步骤见 [部署说明](docs/observability-deployment.md)。
+
+## MCP 工具
+
+登录后在「AI小助手」中可签发当前工作台的只读 MCP 令牌。工具包含仓位排行、缺失行情和行业汇总。 [安装与使用](docs/mcp.md)

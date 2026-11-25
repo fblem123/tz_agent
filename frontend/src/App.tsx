@@ -1,13 +1,8 @@
 import { Routes, Route, Navigate, NavLink, useMatch } from 'react-router-dom'
 import { useEffect, useState } from 'react'
-import { Alert, ConfigProvider, theme as antdTheme, Button, Form, Input, Modal, Space, Spin, Switch, Tooltip } from 'antd'
+import { Alert, ConfigProvider, theme as antdTheme, Button, Space, Spin, Switch, Tooltip } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
 import {
-  PieChartOutlined,
-  MessageOutlined,
-  SwapOutlined,
-  CompassOutlined,
-  StarOutlined,
   ReloadOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
@@ -16,52 +11,12 @@ import {
 } from '@ant-design/icons'
 import { useWorkspace } from './context/WorkspaceContext'
 import { setWorkspaceSession, workspaceHeaders } from './api/client'
+import WorkspaceLogin, { type LoginMode } from './components/WorkspaceLogin'
 import MarketTickerBar from './components/MarketTickerBar'
 import AnalysisDrawer from './components/AnalysisDrawer'
 import QuickTradeModal from './components/QuickTradeModal'
-import Portfolio from './pages/Portfolio'
-import Transactions from './pages/Transactions'
-import Strategy from './pages/Strategy'
-import Watchlist from './pages/Watchlist'
-import PortfolioAssistant from './pages/PortfolioAssistant'
 
-const NAV_ITEMS = [
-  {
-    path: '/portfolio',
-    Component: Portfolio,
-    icon: <PieChartOutlined />,
-    label: '持仓总览',
-    subtitle: '实时净值估算、仓位结构与收益归因',
-  },
-  {
-    path: '/watchlist',
-    Component: Watchlist,
-    icon: <StarOutlined />,
-    label: '自选观察',
-    subtitle: '核心标的跟踪、K线量价与净值诊断',
-  },
-  {
-    path: '/strategy',
-    Component: Strategy,
-    icon: <CompassOutlined />,
-    label: '量化选股',
-    subtitle: '多因子条件筛选与每日综合评分优选',
-  },
-  {
-    path: '/transactions',
-    Component: Transactions,
-    icon: <SwapOutlined />,
-    label: '交易流水',
-    subtitle: '买卖分红台账与持仓成本联动同步',
-  },
-  {
-    path: '/portfolio-assistant',
-    Component: PortfolioAssistant,
-    icon: <MessageOutlined />,
-    label: 'AI小助手',
-    subtitle: '用自然语言查询仓位占比、行业分布和行情缺失情况',
-  },
-]
+import { NAV_ITEMS } from './app/workspaceNavigation'
 
 function getMarketStatus() {
   const now = new Date()
@@ -93,47 +48,8 @@ function ThemeIcon({ isDark }: { isDark: boolean }) {
 
 export default function App() {
   const [access, setAccess] = useState<'loading' | 'guest' | 'member' | 'error'>('loading')
-  const [loginOpen, setLoginOpen] = useState(false)
-  const [loginPending, setLoginPending] = useState(false)
-  const [loginError, setLoginError] = useState('')
-  const [loginMode, setLoginMode] = useState<'account' | 'register' | 'legacy'>('account')
-
-  function changeLoginMode(mode: typeof loginMode) {
-    setLoginError('')
-    setLoginMode(mode)
-  }
-
-  async function signIn({ username, password, confirmation }: { username: string; password: string; confirmation?: string }) {
-    if (loginMode === 'register' && password !== confirmation) {
-      setLoginError('两次输入的密码不一致。')
-      return
-    }
-    setLoginPending(true)
-    setLoginError('')
-    try {
-      let response: Response
-      if (loginMode === 'legacy') {
-        const credentials = new TextEncoder().encode(`${username}:${password}`)
-        const authorization = btoa(Array.from(credentials, (byte) => String.fromCharCode(byte)).join(''))
-        response = await fetch('/login', { method: 'POST', headers: { Authorization: `Basic ${authorization}` } })
-      } else {
-        response = await fetch(`/login/${loginMode}`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password }),
-        })
-      }
-      if (response.status === 204) {
-        window.location.reload()
-        return
-      }
-      const result = await response.json().catch(() => ({}))
-      setLoginError(typeof result.detail === 'string' && loginMode !== 'legacy'
-        ? result.detail : response.status === 401 ? '用户名或密码错误。' : '暂时无法进入个人工作台。')
-    } catch {
-      setLoginError('暂时无法连接，请重试。')
-    } finally {
-      setLoginPending(false)
-    }
-  }
+  const [loginMode, setLoginMode] = useState<LoginMode | null>(null)
+  const [logoutError, setLogoutError] = useState('')
 
   async function signOut() {
     try {
@@ -145,7 +61,7 @@ export default function App() {
     } catch {
       // Keep the current session until the server confirms logout.
     }
-    setLoginError('暂时无法退出，请重试。')
+    setLogoutError('暂时无法退出，请重试。')
   }
   useEffect(() => {
     const controller = new AbortController()
@@ -325,7 +241,7 @@ export default function App() {
           {access === 'member' && <MarketTickerBar />}
 
           <main className="app-content">
-            {access === 'member' && loginError && <Alert type="error" message={loginError} />}
+            {access === 'member' && logoutError && <Alert type="error" message={logoutError} />}
             {access === 'loading' && <Spin aria-label="正在检查访问权限" />}
             {access === 'guest' && (
               <Alert
@@ -334,8 +250,8 @@ export default function App() {
                 message="登录后使用工作台"
                 description="持仓、交易、自选和 AI小助手需要登录后使用。"
                 action={<Space>
-                  <Button type="primary" onClick={() => { changeLoginMode('account'); setLoginOpen(true) }}>登录工作台</Button>
-                  <Button onClick={() => { changeLoginMode('register'); setLoginOpen(true) }}>注册</Button>
+                  <Button type="primary" onClick={() => setLoginMode('account')}>登录工作台</Button>
+                  <Button onClick={() => setLoginMode('register')}>注册</Button>
                 </Space>}
               />
             )}
@@ -346,27 +262,7 @@ export default function App() {
               <Route path="*" element={<Navigate to="/portfolio" replace />} />
             </Routes>}
           </main>
-          <Modal title={loginMode === 'register' ? '注册个人工作台' : '登录个人工作台'} open={loginOpen} footer={null} destroyOnClose
-            onCancel={() => { setLoginOpen(false); setLoginError('') }}>
-            <Form key={loginMode} layout="vertical" onFinish={signIn} preserve={false}>
-              {loginError && <Alert type="error" message={loginError} showIcon />}
-              <Form.Item label="用户名" name="username" rules={[{ required: true }]}>
-                <Input autoComplete="username" maxLength={loginMode === 'legacy' ? 128 : 32} />
-              </Form.Item>
-              <Form.Item label="密码" name="password" rules={[{ required: true, min: loginMode === 'register' ? 12 : 1 }]}>
-                <Input.Password autoComplete={loginMode === 'register' ? 'new-password' : 'current-password'}
-                  maxLength={loginMode === 'legacy' ? 256 : 128} />
-              </Form.Item>
-              {loginMode === 'register' && <Form.Item label="确认密码" name="confirmation" rules={[{ required: true }]}>
-                <Input.Password autoComplete="new-password" maxLength={128} />
-              </Form.Item>}
-              <Space wrap>
-                <Button htmlType="submit" type="primary" loading={loginPending}>{loginMode === 'register' ? '注册' : '登录'}</Button>
-                {loginMode !== 'account' && <Button type="link" disabled={loginPending} onClick={() => changeLoginMode('account')}>账号登录</Button>}
-                {loginMode === 'account' && <Button type="link" disabled={loginPending} onClick={() => changeLoginMode('legacy')}>原有账号登录</Button>}
-              </Space>
-            </Form>
-          </Modal>
+          {loginMode && <WorkspaceLogin initialMode={loginMode} onClose={() => setLoginMode(null)} />}
         </div>
 
         {/* 全局复用的个股 K 线 / 基金净值深度诊断抽屉 */}

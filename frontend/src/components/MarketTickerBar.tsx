@@ -1,5 +1,5 @@
 import type { MarketIndex } from '../api/types'
-import React, { useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { marketApi } from '../api/client'
 import { useWorkspace } from '../context/WorkspaceContext'
 import { ChangePill } from './Formatters'

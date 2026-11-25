@@ -75,7 +75,7 @@ class RequestTelemetry:
             identifier = str(uuid4())
         started = time.monotonic()
         status = 500
-        measure = scope["path"].startswith("/api/")
+        measure = scope["path"].startswith("/api/") or scope["path"] == "/mcp/portfolio"
         recorded = False
         response_started = False
         response_finished = False

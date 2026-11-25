@@ -5,7 +5,7 @@ type Analysis = (
   | (FundAnalysis & { _type: 'fund'; price?: never })
   | (StockAnalysis & { _type: 'stock'; fund?: never })
 ) & { _name?: string | null }
-import React, { useEffect, useState, useMemo } from 'react'
+import { useEffect, useState, useMemo } from 'react'
 import { Drawer, Spin, Tag, Table, Empty, message, Button, Space, Segmented } from 'antd'
 import { StarOutlined, PlusCircleOutlined } from '@ant-design/icons'
 import ReactECharts from 'echarts-for-react'

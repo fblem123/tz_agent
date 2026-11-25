@@ -10,7 +10,7 @@ from sqlalchemy import select
 
 from database import workspace_id, workspace_session
 from models import Holding
-from services.assistant_model import QueryIntent
+from services.portfolio_queries import QueryIntent
 from services.fund import fetch_funds
 from services.market import fetch_stocks
 from services.valuation import QUOTE_MAX_AGE, load_valuations
@@ -40,10 +40,8 @@ def load_industries():
         return {}
 
 
-def _holdings(asset_type):
+def _holdings():
     query = select(Holding)
-    if asset_type != "all":
-        query = query.where(Holding.type == asset_type)
     with workspace_session() as db:
         return db.scalars(query.order_by(Holding.id).limit(MAX_HOLDINGS + 1)).all()
 
@@ -58,8 +56,8 @@ async def query_portfolio(intent: QueryIntent, owner: str, industries: dict):
     return summarize_portfolio(intent, snapshot)
 
 
-async def portfolio_snapshot(industries: dict, asset_type: str = "all"):
-    holdings = await asyncio.to_thread(_holdings, asset_type)
+async def portfolio_snapshot(industries: dict):
+    holdings = await asyncio.to_thread(_holdings)
     if len(holdings) > MAX_HOLDINGS:
         raise PortfolioError("持仓超过助手单次可查询的数量上限（200 条）。")
     as_of, rows = await load_valuations(holdings, fetch_stocks, fetch_funds)

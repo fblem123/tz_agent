@@ -1,10 +1,11 @@
+import asyncio
 from contextlib import asynccontextmanager
 import aiohttp
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from database import init_db
-from routers import assistant, internal_telemetry, portfolio, strategy, transactions, watchlist, workspace_access
+from routers import assistant, internal_telemetry, mcp_access, portfolio, strategy, transactions, watchlist, workspace_access
 from services.assistant_model import ModelAdapter, ModelConfig
 from services.assistant_portfolio import load_industries
 from services.codes import normalize_fund_code, normalize_stock_code
@@ -22,6 +23,7 @@ async def lifespan(app: FastAPI):
     try:
         config = ModelConfig.load()
         app.state.assistant_industries = load_industries()
+        app.state.mcp_slots = asyncio.Semaphore(4)
         async with aiohttp.ClientSession() as model_http:
             app.state.assistant_model = ModelAdapter(config, model_http) if config else None
             telemetry = UsageStore.load()
@@ -52,6 +54,7 @@ app.include_router(workspace_access.router)
 app.add_api_route("/api/logout", workspace_access.logout, methods=["POST"], status_code=204)
 app.include_router(portfolio.router)
 app.include_router(assistant.router)
+app.include_router(mcp_access.router)
 app.include_router(transactions.router)
 app.include_router(strategy.router)
 app.include_router(watchlist.router)

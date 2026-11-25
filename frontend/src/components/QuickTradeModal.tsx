@@ -1,6 +1,6 @@
 import type { Dayjs } from 'dayjs'
 import type { TransactionInput } from '../api/types'
-import React, { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Modal, Form, Select, Input, InputNumber, DatePicker, Switch, message } from 'antd'
 import dayjs from 'dayjs'
 import { apiErrorMessage, createTransactionRequestId, txApi } from '../api/client'

@@ -2,7 +2,7 @@ import type { TableColumnsType } from 'antd'
 import type { Dayjs } from 'dayjs'
 import type { EChartsOption } from 'echarts'
 import type { Holding, HoldingInput, Portfolio as PortfolioData } from '../api/types'
-import React, { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import {
   Table,
   Button,

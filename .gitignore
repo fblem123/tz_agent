@@ -30,3 +30,5 @@ frontend/dist/
 
 !.env.observability.example
 /backups/
+
+.venv-mcp/

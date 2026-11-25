@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Alert, Button, Form, Input, Space, Table, Typography } from 'antd'
 import type { TableColumnsType } from 'antd'
 import { useWorkspace } from '../context/WorkspaceContext'
 import { workspaceHeaders } from '../api/client'
+import McpAccess from '../components/McpAccess'
 
 const suggestions = ['我当前占比最高的五个持仓是什么？', '哪些持仓没有最新行情？', '按行业汇总我的仓位。']
 const fieldLabels = { asset_type: '资产类型', price: '价格', nav: '净值', quote_time: '行情时间', value: '估值', industry: '行业' }
@@ -17,6 +18,7 @@ interface AssistantConfig {
   model_configured: boolean
   session_configured: boolean
   authenticated: boolean
+  mcp_enabled?: boolean
 }
 
 interface HoldingRow {
@@ -200,6 +202,7 @@ export default function PortfolioAssistant() {
   return (
     <section className="surface-card assistant-page" aria-label="AI小助手">
       <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+        {config?.mcp_enabled && <McpAccess />}
         {pending === 'status' && <Typography.Text>正在检查配置…</Typography.Text>}
         {config && (!config.model_configured || !config.session_configured) && (
           <Alert type="warning" showIcon message="助手尚未配置"

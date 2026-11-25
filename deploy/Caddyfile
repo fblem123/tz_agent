@@ -49,6 +49,15 @@
             }
         }
 
+        @mcp {
+            path /mcp/portfolio
+            method GET
+        }
+        handle @mcp {
+            header Cache-Control "no-store"
+            reverse_proxy {$TZAGENT_API_UPSTREAM:backend:8000}
+        }
+
         @private_api path /api /api/* /health
         handle @private_api {
             route {

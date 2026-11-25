@@ -12,7 +12,8 @@ os.environ.update(
     DATABASE_URL=f"postgresql+psycopg://postgres:obs-fixture@127.0.0.1:{os.environ['OBS_TEST_PG']}/workspace_isolation",
 )
 from main import app
-from services.assistant_model import QueryIntent
+from routers.mcp_access import sign_token
+from services.portfolio_queries import QueryIntent
 
 BASE = "https://workspace.test"
 login = "/internal/workspace-login"
@@ -66,6 +67,18 @@ with TestClient(app, base_url=BASE) as alice, patch("routers.portfolio.fetch_sto
     checked(bob.delete(f"/api/strategy/presets/{preset['id']}"), 404)
     checked(bob.delete(f"/api/transactions/{first['id']}"), 404)
     assert "ALICE_ONLY" in ask(alice) and "ALICE_ONLY" not in ask(bob)
+    mcp_query = "/mcp/portfolio?operation=top_weights&limit=2"
+    checked(alice.get(mcp_query), 401)
+    alice_token = checked(alice.post("/api/mcp/token"))["token"]
+    bob_token = checked(bob.post("/api/mcp/token"))["token"]
+    alice_view = checked(bob.get(mcp_query, headers={"Authorization": "Bearer " + alice_token}))
+    assert [row["name"] for row in alice_view["rows"]] == ["ALICE_ONLY"]
+    assert "market" not in alice_view["rows"][0]
+    assert checked(alice.get(mcp_query, headers={"Authorization": "Bearer " + bob_token}))["rows"] == []
+    expired = alice_token.split(".")[0] + ".1700000000"
+    checked(alice.get(mcp_query, headers={"Authorization": f"Bearer {expired}.{sign_token(key, expired)}"}), 401)
+    checked(alice.get(mcp_query, headers={"Authorization": "Bearer " + alice_token + "0"}), 401)
+    checked(alice.get(mcp_query + "&limit=21", headers={"Authorization": "Bearer " + alice_token}), 422)
     assert "ALICE_ONLY" not in bob.get("/api/portfolio/export/csv").text
     assert len(checked(alice.get("/api/portfolio"))["holdings"]) == 1
     checked(bob.post("/api/transactions", headers=headers, json={**trade, "shares": 2}))
@@ -102,4 +115,4 @@ with TestClient(app, base_url=BASE) as alice, patch("routers.portfolio.fetch_sto
         checked(bob.post(register, headers=proxy, json=credentials), 409)
     checked(bob.post(register, headers=proxy, json=credentials), 429)
     bob.close()
-print("PASS workspace isolation, registration, password login, duplicate and reserved names, and throttling")
+print("PASS isolated workspaces and MCP bearer scopes, account registration, login and throttling")

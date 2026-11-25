@@ -14,7 +14,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.requests import ClientDisconnect
 
 from database import WORKSPACE_ISOLATION, workspace_id
-from services.assistant_model import ModelBudgetError, ModelError
+from services.model_transport import ModelBudgetError, ModelError
 from services.observability import SSE_EVENTS, mark_owner
 from services.assistant_portfolio import PortfolioError, query_portfolio
 
@@ -95,11 +95,14 @@ def status(request: Request, response: Response):
         authenticated = True
     except HTTPException:
         authenticated = False
-    return {
+    result = {
         "model_configured": request.app.state.assistant_model is not None,
         "session_configured": WORKSPACE_ISOLATION or _owner_token() is not None,
         "authenticated": authenticated,
     }
+    if WORKSPACE_ISOLATION:
+        result["mcp_enabled"] = authenticated
+    return result
 
 
 @router.post("/session", status_code=204)

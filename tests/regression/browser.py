@@ -32,6 +32,7 @@ class Browser(unittest.TestCase):
         self.page.set_default_timeout(5000)
         self.errors, self.requests, self.unexpected = [], [], []
         self.authenticated = True
+        self.mcp_enabled = False
         self.workspace_guest = False
         self.missing_valuation = False
         self.trade_keys = []
@@ -78,7 +79,9 @@ class Browser(unittest.TestCase):
             "/api/strategy/presets": [],
             "/api/transactions": [{**STOCK, "date": "2025-01-01", "amount": 1000, "action": "buy", "sync_portfolio": False}],
             "/api/transactions/1/sync": {"ok": True},
-            "/api/assistant/status": {"authenticated": self.authenticated, "session_configured": True, "model_configured": True},
+            "/api/assistant/status": {"authenticated": self.authenticated, "session_configured": True,
+                                      "model_configured": True, "mcp_enabled": self.mcp_enabled},
+            "/api/mcp/token": {"token": "mcp-browser-fixture", "expires_at": 2000000000},
         }
         if path == "/api/portfolio" and method == "GET" and self.missing_valuation:
             if self.missing_valuation == "partial":
@@ -171,6 +174,15 @@ class Browser(unittest.TestCase):
             submit.click()
         self.assertEqual(set(request.value.post_data_json), {"username", "password"})
         expect(self.page.get_by_role("button", name="退出登录")).to_be_visible()
+
+    def test_ui17_mcp_token_available_from_assistant(self):
+        self.mcp_enabled = True
+        self.visit("/portfolio-assistant", "AI小助手")
+        self.page.get_by_role("button", name="MCP 访问").click()
+        dialog = self.page.get_by_role("dialog", name="MCP 只读访问")
+        with self.page.expect_request(lambda req: req.method == "POST" and req.url.endswith("/api/mcp/token")):
+            dialog.get_by_role("button", name="生成令牌").click()
+        expect(dialog.get_by_role("textbox", name="MCP 令牌")).to_have_value("mcp-browser-fixture")
 
     def test_ui02_portfolio_chart_privacy_add_import_export(self):
         self.visit("/portfolio", "持仓总览")

@@ -33,6 +33,8 @@ WORKSPACE_ROUTES = {
     "/api/assistant/status": {"get"},
     "/api/assistant/session": {"post"},
     "/api/assistant/query": {"post"},
+    "/api/mcp/token": {"post"},
+    "/mcp/portfolio": {"get"},
 }
 
 
@@ -72,6 +74,8 @@ def main():
     assert status == 401 and "Basic" in headers["WWW-Authenticate"]
     status, _, _ = check(base, "/internal/workspace-login")
     assert status == 404
+    status, _, _ = check(base, "/mcp/portfolio?operation=top_weights")
+    assert status == 401
     print(f"Verified {len(current)} current and {len(previous)} previous asset references, public navigation, and private APIs.")
 
 

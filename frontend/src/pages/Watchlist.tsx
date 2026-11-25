@@ -1,6 +1,6 @@
 import type { TableColumnsType } from 'antd'
 import type { AssetInput, WatchItem } from '../api/types'
-import React, { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import {
   Table,
   Button,

@@ -1,22 +1,12 @@
 """Bounded adapter for a configured JSON-schema Chat Completions endpoint."""
 import asyncio
-import json
 import os
 from dataclasses import dataclass
-from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 import aiohttp
-from pydantic import BaseModel, ConfigDict, Field
-from services.model_transport import ModelBudgetError, ModelError, tracked_attempt
-
-
-class QueryIntent(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-    operation: Literal["top_weights", "missing_quotes", "industry_summary", "unsupported"]
-    limit: Annotated[int, Field(ge=1, le=20)] | None
-    explanation_focus: Literal["answer", "valuation_basis", "data_coverage"]
+from services.model_transport import ModelError, tracked_attempt
+from services.portfolio_queries import QueryIntent
 
 
 PROMPT = """理解用户对自己当前持仓的只读查询，输出符合 schema 的 JSON。

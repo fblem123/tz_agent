@@ -20,6 +20,10 @@ export function workspaceHeaders() {
   return workspaceSession ? { 'X-Workspace-Session': workspaceSession } : undefined
 }
 
+export function createMcpToken() {
+  return api.post<{ token: string; expires_at: number }>('/mcp/token')
+}
+
 api.interceptors.request.use((config) => {
   if (workspaceSession) config.headers.set('X-Workspace-Session', workspaceSession)
   return config
