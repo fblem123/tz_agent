@@ -5,6 +5,18 @@
         @internal path /internal /internal/*
         respond @internal 404
 
+        handle /refresh {
+            header Cache-Control "no-store"
+            header Clear-Site-Data "\"cache\""
+            redir * /portfolio?release={$TZAGENT_RELEASE:local} 303
+        }
+
+        handle /assets/index-DIkG2vYq.js {
+            header Cache-Control "no-store"
+            header Content-Type application/javascript
+            respond "window.location.replace('/refresh');" 200
+        }
+
         handle /assets/* {
             root * /data/tzagent-release-assets
             header {
@@ -62,6 +74,12 @@
         handle @private_api {
             route {
                 header Cache-Control "no-store"
+                @obsolete_client {
+                    method GET
+                    path /api/portfolio /api/watchlist /api/transactions /api/market/indices /api/strategy/daily
+                    not header X-Workspace-Session *
+                }
+                header @obsolete_client Clear-Site-Data "\"cache\""
                 forward_auth {$TZAGENT_API_UPSTREAM:backend:8000} {
                     uri /internal/workspace-auth
                 }

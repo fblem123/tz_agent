@@ -2,7 +2,7 @@
 import sys
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 from publish_assets import asset_names
 
@@ -55,6 +55,11 @@ def check(base, path, method="GET"):
         return response.status, response.headers, response.read()
 
 
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, request, response, code, message, headers, new_url):
+        return None
+
+
 def main():
     base, release, previous_file, current_file = sys.argv[1:]
     previous = asset_names(Path(previous_file).read_text())
@@ -66,10 +71,21 @@ def main():
     for name in previous | current:
         status, headers, body = check(base, "/assets/" + name)
         assert status == 200 and body and headers.get_content_type() != "text/html", name
+    try:
+        with build_opener(NoRedirect()).open(base + "/refresh", timeout=8):
+            raise AssertionError("Refresh endpoint did not redirect")
+    except HTTPError as response:
+        with response:
+            assert response.code == 303 and response.headers["Location"] == f"/portfolio?release={release}"
+            assert response.headers["Clear-Site-Data"] == '"cache"'
+    status, headers, body = check(base, "/assets/index-DIkG2vYq.js")
+    assert status == 200 and headers["Cache-Control"] == "no-store" and b"location.replace('/refresh')" in body
     for path, method in (("/api/access", "GET"), ("/api/portfolio", "GET"), ("/api/transactions", "POST")):
         status, headers, _ = check(base, path, method)
         assert status == 403 and "WWW-Authenticate" not in headers, path
         assert headers["X-Tzagent-Release"] == release, path
+        if path == "/api/portfolio":
+            assert headers["Clear-Site-Data"] == '"cache"', path
     status, headers, _ = check(base, "/login")
     assert status == 401 and "Basic" in headers["WWW-Authenticate"]
     status, _, _ = check(base, "/internal/workspace-login")

@@ -61,3 +61,5 @@ HTML 每次重新获取。带内容哈希的 JS 和 CSS 由网关统一提供，
 新账号的密码以加盐 scrypt 摘要保存在 PostgreSQL 的 `workspace_auth` schema。登录及注册按源地址限流，登录还限制单一用户名的尝试次数。原有网关账号从「原有账号登录」进入，发布时保留这些用户名。新增或调整原有账号时需同步更新发布配置。
 
 生产仍使用 `WORKSPACE_ISOLATION=true bash deploy/release.sh /private/path/backend.env`。发布前保存 PostgreSQL 备份，备份应包含账号元数据及各用户的工作台。当前注册无需邮箱，也未提供自助找回密码。
+
+旧版客户端恢复地址为 `https://tzagent.online/refresh`。网关让支持的浏览器清理站点缓存，再跳转到带当前发布标识的页面。该响应只请求清理缓存，不清除登录 Cookie。已确认的四菜单旧脚本会跳转到恢复地址；缺少工作台会话标识的旧版读请求也会收到缓存更新提示。
