@@ -42,13 +42,13 @@ npm --prefix frontend run dev -- --host 127.0.0.1 --port 5173
 docker compose up -d --build
 ```
 
-部署后访问 `http://localhost:3000`。
+部署后访问 `http://localhost:3000`。域名部署的访客可在首页登录或注册，已有会话可直接进入工作台。业务页面仍使用原路径，未登录时会回到首页的登录表单。
 
 ## AI小助手
 
 复制根目录的 `.env.example` 为 `.env`，填写获授权的 `AI_MODEL_URL`（完整的 Chat Completions POST 地址）、`AI_MODEL_NAME` 和 `AI_MODEL_API_KEY`。服务须支持 `response_format.type=json_schema`、严格结构化输出以及 `max_tokens`。模型请求只发送用户问题和意图定义，持仓明细与计算结果留在应用内。仅配置状态可通过接口查看。Docker Compose 会注入这些变量。本地直接启动后端时，需将变量加载进启动进程的环境。
 
-生成随机的 `AI_OWNER_ACCESS_TOKEN`（32 至 256 个字符，例如用 `openssl rand -hex 32`），通过侧边栏的 **AI小助手** 建立一小时的所有者会话。HTTPS 部署保持 `AI_SESSION_SECURE=true`。仅在本机 HTTP 开发时可设为 `false`。助手按当前项目的单所有者账本设计，原有账本接口需要由部署环境限制访问。
+独立工作台部署使用网站登录会话。单账本开发模式可通过 `AI_OWNER_ACCESS_TOKEN`（32 至 256 个字符）建立一小时的助手会话。HTTPS 部署保持 `AI_SESSION_SECURE=true`，仅本机 HTTP 开发可设为 `false`。
 
 - `GET /api/assistant/status` 返回配置和会话可用性。
 - `POST /api/assistant/session` 接收 JSON `{"access_token":"所有者访问令牌"}`，成功后通过 HttpOnly Cookie 建立会话。

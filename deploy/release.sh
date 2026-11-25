@@ -114,7 +114,8 @@ assert json.loads((root / "health.json").read_text())["status"] == "ok"
 paths = json.loads((root / "openapi.json").read_text())["paths"]
 check_contract(paths)
 entry = re.search(r'<script[^>]+src="/assets/([^"]+)"', (root / "new.html").read_text()).group(1)
-assert "AI小助手".encode() in (root / "assets" / entry).read_bytes()
+assert "让投资账本".encode() in (root / "assets" / entry).read_bytes()
+assert any("AI小助手".encode() in asset.read_bytes() for asset in (root / "assets").glob("*.js"))
 PY
 
 python3 - "$scratch/deploy/Caddyfile" "$release/Caddyfile.next" "$id" "$api" "$web" <<'PY'

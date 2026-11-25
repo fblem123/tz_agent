@@ -1,7 +1,9 @@
-import { Routes, Route, Navigate, NavLink, useMatch } from 'react-router-dom'
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { Routes, Route, Navigate, NavLink, Link, useMatch } from 'react-router-dom'
+import { lazy, Suspense, useState } from 'react'
 import { Alert, ConfigProvider, theme as antdTheme, Button, Space, Spin, Switch, Tooltip } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
+import dayjs from 'dayjs'
+import 'dayjs/locale/zh-cn'
 import {
   ReloadOutlined,
   MenuFoldOutlined,
@@ -10,10 +12,12 @@ import {
   EyeInvisibleOutlined,
 } from '@ant-design/icons'
 import { useWorkspace } from './context/WorkspaceContext'
-import { setWorkspaceSession, workspaceHeaders } from './api/client'
-import WorkspaceLogin, { type LoginMode } from './components/WorkspaceLogin'
+import { workspaceHeaders } from './api/client'
 import MarketTickerBar from './components/MarketTickerBar'
 import { NAV_ITEMS } from './app/workspaceNavigation'
+import { useWorkspaceAccess } from './app/useWorkspaceAccess'
+
+dayjs.locale('zh-cn')
 
 const AnalysisDrawer = lazy(() => import('./components/AnalysisDrawer'))
 const QuickTradeModal = lazy(() => import('./components/QuickTradeModal'))
@@ -47,8 +51,7 @@ function ThemeIcon({ isDark }: { isDark: boolean }) {
 }
 
 export default function App() {
-  const [access, setAccess] = useState<'loading' | 'guest' | 'member' | 'error'>('loading')
-  const [loginMode, setLoginMode] = useState<LoginMode | null>(null)
+  const access = useWorkspaceAccess()
   const [logoutError, setLogoutError] = useState('')
 
   async function signOut() {
@@ -63,31 +66,6 @@ export default function App() {
     }
     setLogoutError('暂时无法退出，请重试。')
   }
-  useEffect(() => {
-    const controller = new AbortController()
-    async function checkAccess() {
-      try {
-        const response = await fetch('/api/access', { signal: controller.signal, cache: 'no-store' })
-        if (response.status === 401 || response.status === 403) {
-          setAccess('guest')
-        } else if (response.ok) {
-          const status = await response.json()
-          if (status.authenticated !== true) {
-            setAccess('error')
-            return
-          }
-          setWorkspaceSession(status.workspace_session)
-          setAccess('member')
-        } else {
-          setAccess('error')
-        }
-      } catch {
-        if (!controller.signal.aborted) setAccess('error')
-      }
-    }
-    void checkAccess()
-    return () => controller.abort()
-  }, [])
   const route = useMatch('/:page')
   const {
     isDark,
@@ -127,7 +105,7 @@ export default function App() {
       <div className="app-shell">
         {/* 左侧可折叠现代工作台导航栏 */}
         <aside className={`app-sider ${siderCollapsed ? 'collapsed' : ''}`}>
-          <div className="brand-header">
+          <Link className="brand-header workspace-brand-link" to="/" aria-label="智仓 Pro 首页">
             <div className="brand-logo">α</div>
             {!siderCollapsed && (
               <div>
@@ -135,7 +113,7 @@ export default function App() {
                 <div className="brand-sub">ALPHA RESEARCH DESK</div>
               </div>
             )}
-          </div>
+          </Link>
 
           <nav className="nav-list" id="workspace-navigation" aria-label="工作台导航">
             {!siderCollapsed && <div className="nav-section-label">投研工作区</div>}
@@ -251,10 +229,8 @@ export default function App() {
                 type="info"
                 message="登录后使用工作台"
                 description="持仓、交易、自选和 AI小助手需要登录后使用。"
-                action={<Space>
-                  <Button type="primary" onClick={() => setLoginMode('account')}>登录工作台</Button>
-                  <Button onClick={() => setLoginMode('register')}>注册</Button>
-                </Space>}
+                action={<Link className="workspace-cover-link"
+                  to={`/?action=login&next=${encodeURIComponent(activeNav.path)}`}>前往登录</Link>}
               />
             )}
             {access === 'error' && <Alert showIcon type="error" message="暂时无法检查访问权限，请刷新重试。" />}
@@ -268,7 +244,6 @@ export default function App() {
               </Suspense>
             )}
           </main>
-          {loginMode && <WorkspaceLogin initialMode={loginMode} onClose={() => setLoginMode(null)} />}
         </div>
 
         <Suspense fallback={null}>

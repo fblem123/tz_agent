@@ -177,6 +177,8 @@ body {
   white-space: nowrap;
 }
 
+.workspace-brand-link { text-decoration: none; }
+
 .app-sider.collapsed .brand-header {
   justify-content: center;
   padding: 18px 10px 15px;

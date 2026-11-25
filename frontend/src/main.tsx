@@ -1,12 +1,11 @@
 import ReactDOM from 'react-dom/client'
-import { BrowserRouter } from 'react-router-dom'
-import dayjs from 'dayjs'
-import 'dayjs/locale/zh-cn'
+import { lazy, Suspense } from 'react'
+import { BrowserRouter, Route, Routes } from 'react-router-dom'
 import { WorkspaceProvider } from './context/WorkspaceContext'
-import App from './App'
+import Cover from './pages/Cover'
 import './styles/theme.css'
 
-dayjs.locale('zh-cn')
+const WorkspaceApp = lazy(() => import('./App'))
 
 window.addEventListener('vite:preloadError', (event) => {
   const key = 'tz_chunk_recovery'
@@ -26,8 +25,15 @@ if (!root) throw new Error('Missing application root')
 
 ReactDOM.createRoot(root).render(
   <BrowserRouter>
-    <WorkspaceProvider>
-      <App />
-    </WorkspaceProvider>
+    <Routes>
+      <Route path="/" element={<Cover />} />
+      <Route path="*" element={
+        <WorkspaceProvider>
+          <Suspense fallback={<p role="status">正在加载工作台…</p>}>
+            <WorkspaceApp />
+          </Suspense>
+        </WorkspaceProvider>
+      } />
+    </Routes>
   </BrowserRouter>
 )

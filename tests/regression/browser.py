@@ -53,7 +53,7 @@ class Browser(unittest.TestCase):
         if urlsplit(request.url).netloc != urlsplit(BASE).netloc:
             return route.abort()
         path = urlsplit(request.url).path
-        if path == "/login/register" and request.method == "POST":
+        if path in ("/login/register", "/login/account") and request.method == "POST":
             self.workspace_guest = False
             return route.fulfill(status=204)
         if not path.startswith("/api/"):
@@ -131,7 +131,7 @@ class Browser(unittest.TestCase):
         expect(self.page.get_by_role("heading", name=heading, exact=True)).to_be_visible()
 
     def test_ui01_sidebar_navigation_desktop_mobile_and_refresh(self):
-        self.visit("/", "持仓总览")
+        self.visit("/portfolio", "持仓总览")
         nav = self.page.get_by_role("navigation")
         expect(nav.get_by_role("link")).to_have_count(5)
         self.page.get_by_role("button", name="收起侧边栏").click()
@@ -150,18 +150,29 @@ class Browser(unittest.TestCase):
 
     def test_ui15_guest_can_open_assistant_menu_without_private_requests(self):
         self.workspace_guest = True
-        self.visit("/", "持仓总览")
+        self.visit("/portfolio-assistant", "AI小助手")
         nav = self.page.get_by_role("navigation")
         nav.get_by_role("link", name="AI小助手").click()
         expect(self.page.get_by_role("heading", name="AI小助手")).to_be_visible()
-        self.page.get_by_role("button", name="登录工作台").click()
+        self.page.get_by_role("link", name="前往登录").click()
+        expect(self.page.get_by_role("heading", name=re.compile("让投资账本"))).to_be_visible()
+        self.assertIn("next=%2Fportfolio-assistant", self.page.url)
         expect(self.page.get_by_role("dialog", name="登录个人工作台")).to_be_visible()
-        self.assertEqual(self.requests, [("GET", "/api/access")])
+        self.assertTrue(self.requests)
+        self.assertTrue(all(request == ("GET", "/api/access") for request in self.requests))
+        dialog = self.page.get_by_role("dialog", name="登录个人工作台")
+        dialog.get_by_label("用户名").fill("existing.user")
+        dialog.get_by_label("密码", exact=True).fill("fixture-password")
+        with self.page.expect_request("**/login/account"):
+            dialog.get_by_role("button", name=re.compile(r"^登\s*录$")).click()
+        expect(self.page).to_have_url(BASE + "/portfolio-assistant")
+        expect(self.page.get_by_role("button", name="退出登录")).to_be_visible()
 
     def test_ui16_registration_confirms_password_before_entering_workspace(self):
         self.workspace_guest = True
-        self.visit("/", "持仓总览")
-        self.page.get_by_role("button", name=re.compile(r"^注\s*册$")).click()
+        self.page.goto(BASE + "/", wait_until="domcontentloaded")
+        expect(self.page.get_by_role("heading", name=re.compile("让投资账本"))).to_be_visible()
+        self.page.get_by_role("button", name="注册账号").click()
         dialog = self.page.get_by_role("dialog", name="注册个人工作台")
         dialog.get_by_label("用户名").fill("new.user")
         dialog.get_by_label("密码", exact=True).fill("fixture-long-password")
@@ -174,6 +185,14 @@ class Browser(unittest.TestCase):
             submit.click()
         self.assertEqual(set(request.value.post_data_json), {"username", "password"})
         expect(self.page.get_by_role("button", name="退出登录")).to_be_visible()
+
+    def test_ui18_mobile_cover_opens_the_workspace_for_an_existing_session(self):
+        self.page.set_viewport_size({"width": 390, "height": 844})
+        self.page.goto(BASE + "/", wait_until="domcontentloaded")
+        expect(self.page.get_by_role("heading", name=re.compile("让投资账本"))).to_be_visible()
+        self.assertEqual(self.page.evaluate("document.documentElement.scrollWidth"), 390)
+        self.page.get_by_role("link", name="进入工作台").click()
+        expect(self.page.get_by_role("heading", name="持仓总览", exact=True)).to_be_visible()
 
     def test_ui17_mcp_token_available_from_assistant(self):
         self.mcp_enabled = True
