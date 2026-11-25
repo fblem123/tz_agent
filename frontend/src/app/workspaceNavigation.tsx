@@ -1,9 +1,11 @@
 import { PieChartOutlined, MessageOutlined, SwapOutlined, CompassOutlined, StarOutlined } from '@ant-design/icons'
-import Portfolio from '../pages/Portfolio'
-import Transactions from '../pages/Transactions'
-import Strategy from '../pages/Strategy'
-import Watchlist from '../pages/Watchlist'
-import PortfolioAssistant from '../pages/PortfolioAssistant'
+import { lazy } from 'react'
+
+const Portfolio = lazy(() => import('../pages/Portfolio'))
+const Transactions = lazy(() => import('../pages/Transactions'))
+const Strategy = lazy(() => import('../pages/Strategy'))
+const Watchlist = lazy(() => import('../pages/Watchlist'))
+const PortfolioAssistant = lazy(() => import('../pages/PortfolioAssistant'))
 
 export const NAV_ITEMS = [
   {

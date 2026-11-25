@@ -1,5 +1,5 @@
 import { Routes, Route, Navigate, NavLink, useMatch } from 'react-router-dom'
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { Alert, ConfigProvider, theme as antdTheme, Button, Space, Spin, Switch, Tooltip } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
 import {
@@ -13,10 +13,10 @@ import { useWorkspace } from './context/WorkspaceContext'
 import { setWorkspaceSession, workspaceHeaders } from './api/client'
 import WorkspaceLogin, { type LoginMode } from './components/WorkspaceLogin'
 import MarketTickerBar from './components/MarketTickerBar'
-import AnalysisDrawer from './components/AnalysisDrawer'
-import QuickTradeModal from './components/QuickTradeModal'
-
 import { NAV_ITEMS } from './app/workspaceNavigation'
+
+const AnalysisDrawer = lazy(() => import('./components/AnalysisDrawer'))
+const QuickTradeModal = lazy(() => import('./components/QuickTradeModal'))
 
 function getMarketStatus() {
   const now = new Date()
@@ -100,6 +100,8 @@ export default function App() {
     autoRefresh,
     setAutoRefresh,
     triggerRefresh,
+    drawerTarget,
+    quickTradeTarget,
   } = useWorkspace()
 
   const activeNav = NAV_ITEMS.find((item) => item.path === route?.pathnameBase.toLowerCase()) || NAV_ITEMS[0]
@@ -256,19 +258,23 @@ export default function App() {
               />
             )}
             {access === 'error' && <Alert showIcon type="error" message="暂时无法检查访问权限，请刷新重试。" />}
-            {access === 'member' && <Routes>
-              <Route path="/" element={<Navigate to="/portfolio" replace />} />
-              {NAV_ITEMS.map(({ path, Component }) => <Route key={path} path={path} element={<Component />} />)}
-              <Route path="*" element={<Navigate to="/portfolio" replace />} />
-            </Routes>}
+            {access === 'member' && (
+              <Suspense fallback={<Spin aria-label="正在加载页面" />}>
+                <Routes>
+                  <Route path="/" element={<Navigate to="/portfolio" replace />} />
+                  {NAV_ITEMS.map(({ path, Component }) => <Route key={path} path={path} element={<Component />} />)}
+                  <Route path="*" element={<Navigate to="/portfolio" replace />} />
+                </Routes>
+              </Suspense>
+            )}
           </main>
           {loginMode && <WorkspaceLogin initialMode={loginMode} onClose={() => setLoginMode(null)} />}
         </div>
 
-        {/* 全局复用的个股 K 线 / 基金净值深度诊断抽屉 */}
-        <AnalysisDrawer />
-        {/* 全局快捷建仓 / 记交易弹窗 */}
-        <QuickTradeModal />
+        <Suspense fallback={null}>
+          {drawerTarget && <AnalysisDrawer />}
+          {quickTradeTarget && <QuickTradeModal />}
+        </Suspense>
       </div>
     </ConfigProvider>
   )

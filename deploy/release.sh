@@ -136,7 +136,7 @@ cmp -s "$config" "$release/Caddyfile.before" || { echo "Gateway configuration ch
 switched=1
 cat "$release/Caddyfile.next" >"$config"
 docker exec "$gateway" caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile >"$release/caddy-reload.log" 2>&1
-python3 "$scratch/deploy/verify_release.py" "$domain" "$id" "$scratch/previous.html" "$scratch/new.html"
+python3 "$scratch/deploy/verify_release.py" "$domain" "$id" "$scratch/previous.html" "$scratch/new.html" "$scratch/assets"
 published=1
 printf '%s\n' "$id" > "$release/active"
 printf 'Released %s. Previous upstreams kept available. Release files: %s\n' "$id" "$release"

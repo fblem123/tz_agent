@@ -61,7 +61,7 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 def main():
-    base, release, previous_file, current_file = sys.argv[1:]
+    base, release, previous_file, current_file, assets_dir = sys.argv[1:]
     previous = asset_names(Path(previous_file).read_text())
     current = asset_names(Path(current_file).read_text())
     for path in ("/", "/portfolio-assistant"):
@@ -71,6 +71,10 @@ def main():
     for name in previous | current:
         status, headers, body = check(base, "/assets/" + name)
         assert status == 200 and body and headers.get_content_type() != "text/html", name
+    for asset in Path(assets_dir).iterdir():
+        if asset.is_file() and asset.name not in current:
+            status, headers, _ = check(base, "/assets/" + asset.name, "HEAD")
+            assert status == 200 and headers.get_content_type() != "text/html", asset.name
     try:
         with build_opener(NoRedirect()).open(base + "/refresh", timeout=8):
             raise AssertionError("Refresh endpoint did not redirect")

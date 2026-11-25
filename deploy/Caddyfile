@@ -19,6 +19,7 @@
 
         handle /assets/* {
             root * /data/tzagent-release-assets
+            encode zstd gzip
             header {
                 Cache-Control "public, max-age=31536000, immutable"
                 match status 200 206 304
