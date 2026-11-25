@@ -59,6 +59,11 @@ def health():
     return {"status": "ok"}
 
 
+@app.get("/api/access")
+def access():
+    return {"authenticated": True}
+
+
 @app.get("/api/market/indices")
 async def get_indices():
     return await fetch_market_indices()

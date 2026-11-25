@@ -1,5 +1,6 @@
 import { Routes, Route, Navigate, NavLink, useMatch } from 'react-router-dom'
-import { ConfigProvider, theme as antdTheme, Button, Space, Switch, Tooltip } from 'antd'
+import { useEffect, useState } from 'react'
+import { Alert, ConfigProvider, theme as antdTheme, Button, Space, Spin, Switch, Tooltip } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
 import {
   PieChartOutlined,
@@ -90,6 +91,26 @@ function ThemeIcon({ isDark }: { isDark: boolean }) {
 }
 
 export default function App() {
+  const [access, setAccess] = useState<'loading' | 'guest' | 'member' | 'error'>('loading')
+  useEffect(() => {
+    const controller = new AbortController()
+    async function checkAccess() {
+      try {
+        const response = await fetch('/api/access', { signal: controller.signal, cache: 'no-store' })
+        if (response.status === 401 || response.status === 403) {
+          setAccess('guest')
+        } else if (response.ok && (await response.json()).authenticated === true) {
+          setAccess('member')
+        } else {
+          setAccess('error')
+        }
+      } catch {
+        if (!controller.signal.aborted) setAccess('error')
+      }
+    }
+    void checkAccess()
+    return () => controller.abort()
+  }, [])
   const route = useMatch('/:page')
   const {
     isDark,
@@ -195,35 +216,37 @@ export default function App() {
             </div>
 
             <Space size={10} className="app-topbar-actions">
-              <Tooltip title={privacyMode ? '显示真实资产金额' : '隐私模式：隐藏金额（保留涨跌幅）'}>
-                <Button
-                  icon={privacyMode ? <EyeInvisibleOutlined /> : <EyeOutlined />}
-                  onClick={togglePrivacy}
-                />
-              </Tooltip>
+              {access === 'member' && <>
+                <Tooltip title={privacyMode ? '显示真实资产金额' : '隐私模式：隐藏金额（保留涨跌幅）'}>
+                  <Button
+                    icon={privacyMode ? <EyeInvisibleOutlined /> : <EyeOutlined />}
+                    onClick={togglePrivacy}
+                  />
+                </Tooltip>
 
-              <Tooltip title="开启后每 15 秒静默刷新大盘与持仓行情，不重置滚动位置">
-                <div
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 6,
-                    fontSize: 12.5,
-                    color: 'var(--text-secondary)',
-                    padding: '4px 10px',
-                    borderRadius: 8,
-                    background: 'var(--bg-elevated)',
-                    border: '1px solid var(--border-subtle)',
-                  }}
-                >
-                  <span className="app-control-label">15s 轮询</span>
-                  <Switch aria-label="每 15 秒刷新行情" size="small" checked={autoRefresh} onChange={setAutoRefresh} />
-                </div>
-              </Tooltip>
+                <Tooltip title="开启后每 15 秒静默刷新大盘与持仓行情，不重置滚动位置">
+                  <div
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      fontSize: 12.5,
+                      color: 'var(--text-secondary)',
+                      padding: '4px 10px',
+                      borderRadius: 8,
+                      background: 'var(--bg-elevated)',
+                      border: '1px solid var(--border-subtle)',
+                    }}
+                  >
+                    <span className="app-control-label">15s 轮询</span>
+                    <Switch aria-label="每 15 秒刷新行情" size="small" checked={autoRefresh} onChange={setAutoRefresh} />
+                  </div>
+                </Tooltip>
 
-              <Button aria-label="刷新行情" icon={<ReloadOutlined />} onClick={triggerRefresh}>
-                <span className="app-control-label">刷新行情</span>
-              </Button>
+                <Button aria-label="刷新行情" icon={<ReloadOutlined />} onClick={triggerRefresh}>
+                  <span className="app-control-label">刷新行情</span>
+                </Button>
+              </>}
 
               <Tooltip title={isDark ? '切换为浅色投研模式' : '切换为暗黑终端模式'}>
                 <Button
@@ -237,14 +260,25 @@ export default function App() {
           </header>
 
           {/* 沪深四大核心指数实时脉搏条 */}
-          <MarketTickerBar />
+          {access === 'member' && <MarketTickerBar />}
 
           <main className="app-content">
-            <Routes>
+            {access === 'loading' && <Spin aria-label="正在检查访问权限" />}
+            {access === 'guest' && (
+              <Alert
+                showIcon
+                type="info"
+                message="登录后使用工作台"
+                description="持仓、交易、自选和 AI小助手需要登录后使用。"
+                action={<Button type="primary" href="/login">登录工作台</Button>}
+              />
+            )}
+            {access === 'error' && <Alert showIcon type="error" message="暂时无法检查访问权限，请刷新重试。" />}
+            {access === 'member' && <Routes>
               <Route path="/" element={<Navigate to="/portfolio" replace />} />
               {NAV_ITEMS.map(({ path, Component }) => <Route key={path} path={path} element={<Component />} />)}
               <Route path="*" element={<Navigate to="/portfolio" replace />} />
-            </Routes>
+            </Routes>}
           </main>
         </div>
 

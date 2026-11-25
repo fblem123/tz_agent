@@ -32,6 +32,7 @@ class Browser(unittest.TestCase):
         self.page.set_default_timeout(5000)
         self.errors, self.requests, self.unexpected = [], [], []
         self.authenticated = True
+        self.workspace_guest = False
         self.missing_valuation = False
         self.trade_keys = []
         self.trade_payloads = []
@@ -55,6 +56,10 @@ class Browser(unittest.TestCase):
             return route.continue_()
         method = request.method
         self.requests.append((method, path))
+        if path == "/api/access":
+            if self.workspace_guest:
+                return route.fulfill(status=403)
+            return route.fulfill(json={"authenticated": True})
         values = {
             "/api/market/indices": [{**STOCK, "code": "sh000001", "name": "回归指数"}],
             "/api/portfolio": DEMO,
@@ -135,6 +140,15 @@ class Browser(unittest.TestCase):
         self.page.set_viewport_size({"width": 390, "height": 844})
         self.page.reload()
         expect(self.page.get_by_role("button", name="展开侧边栏")).to_be_visible()
+
+    def test_ui15_guest_can_open_assistant_menu_without_private_requests(self):
+        self.workspace_guest = True
+        self.visit("/", "持仓总览")
+        nav = self.page.get_by_role("navigation")
+        nav.get_by_role("link", name="AI小助手").click()
+        expect(self.page.get_by_role("heading", name="AI小助手")).to_be_visible()
+        expect(self.page.get_by_role("link", name="登录工作台")).to_have_attribute("href", "/login")
+        self.assertEqual(self.requests, [("GET", "/api/access")])
 
     def test_ui02_portfolio_chart_privacy_add_import_export(self):
         self.visit("/portfolio", "持仓总览")
