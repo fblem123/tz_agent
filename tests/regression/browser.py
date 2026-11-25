@@ -227,6 +227,17 @@ class Browser(unittest.TestCase):
         self.page.mouse.move(bounds["x"] + bounds["width"] * 0.85, bounds["y"] + bounds["height"] * 0.35)
         expect(card).to_have_css("transform", "none")
 
+    def test_ui21_cover_features_highlight_individually_on_hover(self):
+        self.page.goto(BASE + "/", wait_until="domcontentloaded")
+        features = self.page.locator("#features article")
+        expect(features).to_have_count(3)
+        for feature in features.all():
+            feature.hover()
+            expect(feature).to_have_css("background-color", "rgb(234, 240, 250)")
+            expect(feature.get_by_role("heading")).to_have_css("color", "rgb(13, 36, 74)")
+            self.page.mouse.move(1, 1)
+            expect(feature).to_have_css("background-color", "rgba(0, 0, 0, 0)")
+
     def test_ui17_mcp_token_available_from_assistant(self):
         self.mcp_enabled = True
         self.visit("/portfolio-assistant", "AI小助手")

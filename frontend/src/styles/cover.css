@@ -215,6 +215,13 @@ body {
 .cover-features article + article { padding-left: 24px; border-left: 1px solid #e6edf5; }
 .cover-features h2 { margin: 0 0 7px; font-size: 17px; color: #1d3354; }
 .cover-features p { margin: 0; color: #4f627e; }
+
+@media (hover: hover) {
+  .cover-features article:hover { background-color: #eaf0fa; }
+  .cover-features article:hover h2 { color: #0d244a; }
+  .cover-features article:hover p { color: #304767; }
+}
+
 .cover-form-loading { padding: 20px 44px; color: #425571; }
 
 .cover-form-loading:empty, .cover-page [hidden] { display: none; }
