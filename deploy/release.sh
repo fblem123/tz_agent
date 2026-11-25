@@ -66,8 +66,13 @@ if (( build_failed )); then
   exit 1
 fi
 
+asset_volume=$(docker inspect "$gateway" --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}')
+test -n "$asset_volume"
+auth_env="$release_root/workspace-session.env"
+python3 "$scratch/deploy/workspace_auth.py" "$auth_env" "$asset_volume/tzagent-workspace-auth.caddy"
+
 docker run -d --name "$api" --restart unless-stopped --network "$network" --cpus 0.45 --memory 384m \
-  --env-file "$backend_env" --mount 'type=volume,source=tzagent_current_backend_data,target=/app/data' "tzagent-api:$id" >/dev/null
+  --env-file "$backend_env" --env-file "$auth_env" --mount 'type=volume,source=tzagent_current_backend_data,target=/app/data' "tzagent-api:$id" >/dev/null
 docker run -d --name "$web" --restart unless-stopped --network "$network" --cpus 0.10 --memory 48m \
   --mount "type=bind,source=$release/frontend.conf,target=/etc/nginx/conf.d/default.conf,readonly" "tzagent-web:$id" >/dev/null
 ip() {
@@ -88,8 +93,6 @@ curl -fsS --max-time 5 "$web_url/portfolio-assistant" >"$scratch/new.html"
 curl -fsS --max-time 5 "$domain/" >"$scratch/previous.html"
 
 # Serve the assets referenced by both old and new HTML before changing either route.
-asset_volume=$(docker inspect "$gateway" --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}')
-test -n "$asset_volume"
 asset_root="$asset_volume/tzagent-release-assets"
 install -d -m 0755 "$asset_root" "$asset_root/assets"
 mkdir "$scratch/assets"
@@ -118,7 +121,7 @@ for key, value in {
     "{$TZAGENT_API_UPSTREAM:backend:8000}": f"{api}:8000",
     "{$TZAGENT_WEB_UPSTREAM:frontend:80}": f"{web}:80",
 }.items():
-    assert config.count(key) == 1, key
+    assert key in config, key
     config = config.replace(key, value)
 Path(target).write_text(config)
 PY

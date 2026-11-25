@@ -34,6 +34,8 @@ def main():
         assert headers["X-Tzagent-Release"] == release, path
     status, headers, _ = check(base, "/login")
     assert status == 401 and "Basic" in headers["WWW-Authenticate"]
+    status, _, _ = check(base, "/internal/workspace-login")
+    assert status == 404
     print(f"Verified {len(current)} current and {len(previous)} previous asset references, public navigation, and private APIs.")
 
 

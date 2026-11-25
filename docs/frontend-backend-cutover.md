@@ -20,9 +20,9 @@
 
 ## 公开页面与私有 API
 
-域名网关使用 `deploy/Caddyfile`。首页及前端路由匿名可读，访客可看到完整导航。点击「登录工作台」时，`/login` 使用已有的 HTTP Basic 凭据，成功后进入持仓页。
+域名网关使用 `deploy/Caddyfile`。首页及前端路由匿名可读，访客可看到完整导航。点击「登录工作台」时，`/login` 使用已有的 HTTP Basic 凭据，成功后服务端签发有效期为 8 小时的 HTTPS 会话，随后进入持仓页。浏览器凭会话访问业务 API。
 
-`/api/access` 仅用于驱动界面。Caddy 对所有业务 API 执行认证，匿名 API 请求返回 403 且不触发浏览器登录弹窗。配置 `TZAGENT_API_UPSTREAM` 和 `TZAGENT_WEB_UPSTREAM` 指向实际的私网容器。公网前端容器挂载 `deploy/frontend-static.conf`，仅提供静态页面，所有后端请求由网关处理。
+`/api/access` 仅用于驱动界面。Caddy 对所有业务 API 执行认证，匿名 API 请求返回 403 且不触发浏览器登录弹窗。发布器在服务器私有目录和 Caddy 数据卷中保存网关签名密钥。配置 `TZAGENT_API_UPSTREAM` 和 `TZAGENT_WEB_UPSTREAM` 指向实际的私网容器。公网前端容器挂载 `deploy/frontend-static.conf`，仅提供静态页面，所有后端请求由网关处理。
 
 ## 从同一提交发布前端与 API
 

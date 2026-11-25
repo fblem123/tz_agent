@@ -77,6 +77,24 @@ class Core(unittest.TestCase):
             self.assertEqual(normalize_stock_code(raw), norm)
         self.assertEqual(normalize_fund_code("000001.of"), "000001")
 
+    def test_workspace_login_issues_a_signed_cookie_only_for_the_gateway(self):
+        key = "fixture-workspace-signing-key-" * 2
+        login = "/internal/workspace-login"
+        auth = "/internal/workspace-auth"
+        with patch.dict(os.environ, {"WORKSPACE_SESSION_SECRET": key}):
+            self.call("GET", login, 403)
+            self.call("GET", auth, 403)
+            response = self.request("GET", login, follow_redirects=False,
+                                    headers={"X-Tzagent-Login-Secret": key})
+            self.assertEqual(response.status_code, 303)
+            self.assertEqual(response.headers["Location"], "/portfolio")
+            self.assertIn("HttpOnly", response.headers["Set-Cookie"])
+            self.assertIn("Secure", response.headers["Set-Cookie"])
+            cookie = response.cookies["tz_workspace_session"]
+            for value, expected in ((cookie, 204), (cookie + "x", 403)):
+                self.assertEqual(self.request("GET", auth, headers={"Cookie": f"tz_workspace_session={value}"}).status_code, expected)
+        self.client.cookies.clear()
+
     def test_core02_market_endpoints_and_missing(self):
         with patch("main.fetch_stock", AsyncMock(return_value=STOCK)) as stock, \
              patch("main.fetch_fund", AsyncMock(return_value=FUND)) as fund, \

@@ -2,6 +2,9 @@
     route {
         header X-Tzagent-Release {$TZAGENT_RELEASE:local}
 
+        @internal path /internal /internal/*
+        respond @internal 404
+
         handle /assets/* {
             root * /data/tzagent-release-assets
             header {
@@ -18,21 +21,26 @@
                 basic_auth {
                     import /etc/caddy/users
                 }
-                redir * /portfolio 303
+                rewrite * /internal/workspace-login
+                reverse_proxy {$TZAGENT_API_UPSTREAM:backend:8000} {
+                    header_up -Authorization
+                    import /data/tzagent-workspace-auth.caddy
+                }
             }
         }
 
         @private_api path /api /api/* /health
         handle @private_api {
             route {
-                @anonymous not header Authorization *
-                header @anonymous Cache-Control "no-store"
-                respond @anonymous "Workspace login required" 403
-
-                basic_auth {
+                header Cache-Control "no-store"
+                @basic header Authorization "Basic *"
+                basic_auth @basic {
                     import /etc/caddy/users
                 }
-                header Cache-Control "no-store"
+                @browser not header Authorization "Basic *"
+                forward_auth @browser {$TZAGENT_API_UPSTREAM:backend:8000} {
+                    uri /internal/workspace-auth
+                }
                 request_body {
                     max_size 11MB
                 }
