@@ -204,6 +204,7 @@ class Browser(unittest.TestCase):
             expect(title).to_be_visible()
             expect(title).to_have_css("color", "rgb(20, 35, 66)")
             expect(page.get_by_role("link", name="登录工作台")).to_be_visible()
+            expect(page.get_by_role("navigation", name="首页导航").get_by_role("link", name="登录")).to_have_count(0)
             expect(page.get_by_role("link", name="注册账号")).to_be_visible()
             expect(page.get_by_role("link", name="进入工作台")).not_to_be_visible()
             page.goto(BASE + "/portfolio-assistant", wait_until="domcontentloaded")
@@ -232,11 +233,14 @@ class Browser(unittest.TestCase):
         features = self.page.locator("#features article")
         expect(features).to_have_count(3)
         for feature in features.all():
+            heading = feature.get_by_role("heading")
             feature.hover()
-            expect(feature).to_have_css("background-color", "rgb(234, 240, 250)")
-            expect(feature.get_by_role("heading")).to_have_css("color", "rgb(13, 36, 74)")
-            self.page.mouse.move(1, 1)
             expect(feature).to_have_css("background-color", "rgba(0, 0, 0, 0)")
+            expect(heading).to_have_css("color", "rgb(13, 36, 74)")
+            expect(heading).to_have_css("transform", "matrix(1, 0, 0, 1, 0, -4)")
+            self.page.mouse.move(1, 1)
+            expect(heading).to_have_css("transform", "none")
+            expect(heading).to_have_css("color", "rgb(29, 51, 84)")
 
     def test_ui17_mcp_token_available_from_assistant(self):
         self.mcp_enabled = True

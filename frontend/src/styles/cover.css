@@ -217,9 +217,13 @@ body {
 .cover-features p { margin: 0; color: #4f627e; }
 
 @media (hover: hover) {
-  .cover-features article:hover { background-color: #eaf0fa; }
   .cover-features article:hover h2 { color: #0d244a; }
   .cover-features article:hover p { color: #304767; }
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .cover-features article :is(h2, p) { transition: transform 160ms ease-out, color 160ms ease-out; }
+  .cover-features article:hover :is(h2, p) { transform: translateY(-4px); }
 }
 
 .cover-form-loading { padding: 20px 44px; color: #425571; }
