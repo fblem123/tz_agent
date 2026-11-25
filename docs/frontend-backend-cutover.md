@@ -23,3 +23,11 @@
 域名网关使用 `deploy/Caddyfile`。首页及前端路由匿名可读，访客可看到完整导航。点击「登录工作台」时，`/login` 使用已有的 HTTP Basic 凭据，成功后进入持仓页。
 
 `/api/access` 仅用于驱动界面。Caddy 对所有业务 API 执行认证，匿名 API 请求返回 403 且不触发浏览器登录弹窗。配置 `TZAGENT_API_UPSTREAM` 和 `TZAGENT_WEB_UPSTREAM` 指向实际的私网容器。公网前端容器挂载 `deploy/frontend-static.conf`，仅提供静态页面，所有后端请求由网关处理。
+
+## 从同一提交发布前端与 API
+
+在此仓库提交并验证变更后，在域名服务器运行 `bash deploy/release.sh /private/path/backend.env`。环境文件应来自当前部署，由管理员维护。发布器从同一 Git 提交构建两个镜像，检查候选服务和资产完整性，再通过一次 Caddy 重载同时切换前端与 API。账本继续使用原数据库。
+
+HTML 每次重新获取。带内容哈希的 JS 和 CSS 由网关统一提供，发布前先保留上一版本 HTML 引用的文件，让已经打开的页面在切换时仍能加载原资源。共享目录不会随容器重建而消失。清理该目录时须保留仍在运行或可回滚版本引用的资产。
+
+发布后检查首页、AI小助手入口、本次和前次的静态资源、匿名 API 拒绝及登录挑战。页面和 API 响应可通过 `X-Tzagent-Release` 核对发布标识。如果切换后检查失败，脚本自动恢复原网关配置。上一套容器继续运行，可在核对幂等记录和账本兼容性后恢复对应发布目录中的 `Caddyfile.before` 并重载 Caddy。发布记录及构建日志保存在 `/etc/tzagent/releases/`。

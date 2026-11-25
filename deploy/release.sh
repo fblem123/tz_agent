@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+# Build one Git revision and switch both public routes with a single Caddy reload.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/.."
+
+if [[ $# != 1 || ! -r $1 ]]; then
+  echo "Usage: $0 /private/path/backend.env" >&2
+  exit 2
+fi
+if [[ -n $(git status --porcelain) ]]; then
+  echo "Commit the release changes before deploying." >&2
+  exit 1
+fi
+backend_env=$(realpath "$1")
+gateway=tz_agent-gateway-1
+network=tz_agent_default
+config=/opt/projects/tz_agent/Caddyfile
+domain=https://tzagent.online
+release_root=/etc/tzagent/releases
+mkdir -p "$release_root"
+exec 9>"$release_root/release.lock"
+flock -n 9 || { echo "Another release is active." >&2; exit 1; }
+
+revision=$(git rev-parse --verify HEAD)
+id="${revision:0:10}-$(date -u +%Y%m%dT%H%M%SZ)"
+release="$release_root/$id"
+api="tzagent-api-$id"
+web="tzagent-web-$id"
+mkdir "$release"
+scratch=$(mktemp -d)
+switched=0
+published=0
+
+cleanup() {
+  local status=$?
+  if (( status != 0 && switched )); then
+    if ! (
+      cat "$release/Caddyfile.before" > "$config" &&
+        docker exec "$gateway" caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
+    ) >"$release/rollback.log" 2>&1; then
+      published=1
+      echo "Automatic rollback failed. Candidate services remain running. See $release/rollback.log." >&2
+    fi
+  fi
+  if (( ! published )); then
+    docker rm -f "$web" "$api" >/dev/null 2>&1 || true
+  fi
+  rm -rf -- "$scratch"
+}
+trap cleanup EXIT
+
+git archive "$revision" | tar -x -C "$scratch"
+printf '%s\n' "$revision" > "$release/revision"
+cp -p -- "$config" "$release/Caddyfile.before"
+cp "$scratch/deploy/frontend-static.conf" "$release/frontend.conf"
+docker build --label "org.opencontainers.image.revision=$revision" -t "tzagent-api:$id" "$scratch/backend" >"$release/api-build.log" 2>&1 &
+api_build=$!
+docker build --label "org.opencontainers.image.revision=$revision" -t "tzagent-web:$id" "$scratch/frontend" >"$release/web-build.log" 2>&1 &
+web_build=$!
+build_failed=0
+wait "$api_build" || build_failed=1
+wait "$web_build" || build_failed=1
+if (( build_failed )); then
+  echo "Build failed. See $release/{api,web}-build.log." >&2
+  exit 1
+fi
+
+docker run -d --name "$api" --restart unless-stopped --network "$network" --cpus 0.45 --memory 384m \
+  --env-file "$backend_env" --mount 'type=volume,source=tzagent_current_backend_data,target=/app/data' "tzagent-api:$id" >/dev/null
+docker run -d --name "$web" --restart unless-stopped --network "$network" --cpus 0.10 --memory 48m \
+  --mount "type=bind,source=$release/frontend.conf,target=/etc/nginx/conf.d/default.conf,readonly" "tzagent-web:$id" >/dev/null
+ip() {
+  docker inspect "$1" --format '{{(index .NetworkSettings.Networks "tz_agent_default").IPAddress}}'
+}
+api_url="http://$(ip "$api"):8000"
+web_url="http://$(ip "$web")"
+for attempt in {1..30}; do
+  if curl -fsS --max-time 2 "$api_url/health" >"$scratch/health.json" &&
+    curl -fsS --max-time 2 "$web_url/portfolio-assistant" >"$scratch/new.html"; then
+    break
+  fi
+  sleep 1
+done
+curl -fsS --max-time 5 "$api_url/health" >"$scratch/health.json"
+curl -fsS --max-time 5 "$api_url/openapi.json" >"$scratch/openapi.json"
+curl -fsS --max-time 5 "$web_url/portfolio-assistant" >"$scratch/new.html"
+curl -fsS --max-time 5 "$domain/" >"$scratch/previous.html"
+
+# Serve the assets referenced by both old and new HTML before changing either route.
+asset_volume=$(docker inspect "$gateway" --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}')
+test -n "$asset_volume"
+asset_root="$asset_volume/tzagent-release-assets"
+install -d -m 0755 "$asset_root" "$asset_root/assets"
+mkdir "$scratch/assets"
+docker cp "$web:/usr/share/nginx/html/assets/." "$scratch/assets"
+python3 "$scratch/deploy/publish_assets.py" "$asset_root" "$scratch/assets" "$scratch/previous.html" "$scratch/new.html"
+python3 - "$scratch" <<'PY'
+import json
+import re
+import sys
+from pathlib import Path
+root = Path(sys.argv[1])
+assert json.loads((root / "health.json").read_text())["status"] == "ok"
+paths = json.loads((root / "openapi.json").read_text())["paths"]
+assert "/api/access" in paths and "/api/assistant/query" in paths and "/api/portfolio" in paths
+entry = re.search(r'<script[^>]+src="/assets/([^"]+)"', (root / "new.html").read_text()).group(1)
+assert "AI小助手".encode() in (root / "assets" / entry).read_bytes()
+PY
+
+python3 - "$scratch/deploy/Caddyfile" "$release/Caddyfile.next" "$id" "$api" "$web" <<'PY'
+import sys
+from pathlib import Path
+source, target, release, api, web = sys.argv[1:]
+config = Path(source).read_text()
+for key, value in {
+    "{$TZAGENT_RELEASE:local}": release,
+    "{$TZAGENT_API_UPSTREAM:backend:8000}": f"{api}:8000",
+    "{$TZAGENT_WEB_UPSTREAM:frontend:80}": f"{web}:80",
+}.items():
+    assert config.count(key) == 1, key
+    config = config.replace(key, value)
+Path(target).write_text(config)
+PY
+docker exec -i "$gateway" caddy validate --config - --adapter caddyfile <"$release/Caddyfile.next" >"$release/caddy-validate.log" 2>&1
+cmp -s "$config" "$release/Caddyfile.before" || { echo "Gateway configuration changed during release." >&2; exit 1; }
+switched=1
+cat "$release/Caddyfile.next" >"$config"
+docker exec "$gateway" caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile >"$release/caddy-reload.log" 2>&1
+python3 "$scratch/deploy/verify_release.py" "$domain" "$id" "$scratch/previous.html" "$scratch/new.html"
+published=1
+printf '%s\n' "$id" > "$release/active"
+printf 'Released %s. Previous upstreams kept available. Release files: %s\n' "$id" "$release"

@@ -1,5 +1,16 @@
 {$TZAGENT_DOMAIN:tzagent.online} {
     route {
+        header X-Tzagent-Release {$TZAGENT_RELEASE:local}
+
+        handle /assets/* {
+            root * /data/tzagent-release-assets
+            header {
+                Cache-Control "public, max-age=31536000, immutable"
+                match status 200 206 304
+            }
+            file_server
+        }
+
         @login path /login
         handle @login {
             route {

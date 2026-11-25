@@ -140,6 +140,7 @@ class Browser(unittest.TestCase):
         self.page.set_viewport_size({"width": 390, "height": 844})
         self.page.reload()
         expect(self.page.get_by_role("button", name="展开侧边栏")).to_be_visible()
+        expect(nav.get_by_role("link", name="AI小助手").get_by_text("AI小助手", exact=True)).to_be_visible()
 
     def test_ui15_guest_can_open_assistant_menu_without_private_requests(self):
         self.workspace_guest = True

@@ -162,10 +162,10 @@ export default function App() {
             {!siderCollapsed && <div className="nav-section-label">投研工作区</div>}
             {NAV_ITEMS.map(({ path, icon, label }) => (
               <Tooltip key={path} placement="right" title={siderCollapsed ? label : undefined}>
-                <NavLink to={path} end aria-label={siderCollapsed ? label : undefined}
+                <NavLink to={path} end
                   className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}>
                   <span className="nav-item-icon" aria-hidden="true">{icon}</span>
-                  {!siderCollapsed && <span>{label}</span>}
+                  <span className="nav-item-label">{label}</span>
                 </NavLink>
               </Tooltip>
             ))}
