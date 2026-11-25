@@ -94,6 +94,7 @@
         }
 
         handle {
+            encode zstd gzip
             reverse_proxy {$TZAGENT_WEB_UPSTREAM:frontend:80} {
                 header_up -Authorization
             }

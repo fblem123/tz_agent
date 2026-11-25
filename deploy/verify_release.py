@@ -1,4 +1,5 @@
 """Verify the public frontend, retained assets, and API access after cutover."""
+import gzip
 import sys
 from pathlib import Path
 from urllib.error import HTTPError
@@ -45,8 +46,10 @@ def check_contract(paths):
         raise RuntimeError("Missing workspace API routes: " + ", ".join(missing))
 
 
-def check(base, path, method="GET"):
-    request = Request(base + path, method=method, headers={"Cache-Control": "no-cache"})
+def check(base, path, method="GET", accept_encoding="identity"):
+    request = Request(base + path, method=method, headers={
+        "Cache-Control": "no-cache", "Accept-Encoding": accept_encoding,
+    })
     try:
         response = urlopen(request, timeout=8)
     except HTTPError as error:
@@ -71,6 +74,9 @@ def main():
         assert status == 200 and headers["X-Tzagent-Release"] == release, (path, status)
         assert headers["Cache-Control"] == "no-store" and asset_names(body.decode()) == expected, path
         assert ("让投资账本".encode() in body) == (path == "/"), path
+    status, headers, body = check(base, "/", accept_encoding="gzip")
+    assert status == 200 and headers["Content-Encoding"] == "gzip"
+    assert "让投资账本".encode() in gzip.decompress(body)
     for name in previous | current:
         status, headers, body = check(base, "/assets/" + name)
         assert status == 200 and body and headers.get_content_type() != "text/html", name
