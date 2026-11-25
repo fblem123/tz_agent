@@ -104,9 +104,12 @@ import re
 import sys
 from pathlib import Path
 root = Path(sys.argv[1])
+sys.path.insert(0, str(root / "deploy"))
+from verify_release import check_contract
+
 assert json.loads((root / "health.json").read_text())["status"] == "ok"
 paths = json.loads((root / "openapi.json").read_text())["paths"]
-assert "/api/access" in paths and "/api/assistant/query" in paths and "/api/portfolio" in paths
+check_contract(paths)
 entry = re.search(r'<script[^>]+src="/assets/([^"]+)"', (root / "new.html").read_text()).group(1)
 assert "AI小助手".encode() in (root / "assets" / entry).read_bytes()
 PY

@@ -6,6 +6,41 @@ from urllib.request import Request, urlopen
 
 from publish_assets import asset_names
 
+WORKSPACE_ROUTES = {
+    "/api/access": {"get"},
+    "/api/portfolio": {"get", "post"},
+    "/api/portfolio/{holding_id}": {"put", "delete"},
+    "/api/portfolio/demo": {"post"},
+    "/api/portfolio/import": {"post"},
+    "/api/portfolio/export/csv": {"get"},
+    "/api/watchlist": {"get", "post"},
+    "/api/watchlist/{item_id}": {"delete"},
+    "/api/watchlist/search": {"get"},
+    "/api/watchlist/fund/{code}/analysis": {"get"},
+    "/api/watchlist/stock/{code}/analysis": {"get"},
+    "/api/market/indices": {"get"},
+    "/api/market/stock/{code}": {"get"},
+    "/api/market/fund/{code}": {"get"},
+    "/api/strategy/daily": {"get"},
+    "/api/strategy/screen": {"get"},
+    "/api/strategy/presets": {"get", "post"},
+    "/api/strategy/presets/{preset_id}": {"delete"},
+    "/api/transactions": {"get", "post"},
+    "/api/transactions/{tid}": {"put", "delete"},
+    "/api/transactions/import": {"post"},
+    "/api/transactions/{tid}/sync": {"post"},
+    "/api/assistant/status": {"get"},
+    "/api/assistant/session": {"post"},
+    "/api/assistant/query": {"post"},
+}
+
+
+def check_contract(paths):
+    missing = sorted(f"{method.upper()} {path}" for path, methods in WORKSPACE_ROUTES.items()
+                     for method in methods - paths.get(path, {}).keys())
+    if missing:
+        raise RuntimeError("Missing workspace API routes: " + ", ".join(missing))
+
 
 def check(base, path, method="GET"):
     request = Request(base + path, method=method, headers={"Cache-Control": "no-cache"})

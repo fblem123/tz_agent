@@ -1,0 +1,14 @@
+{
+    admin off
+}
+
+:3000 {
+    route {
+        header Cache-Control "no-store"
+        @legacy_api path /api /api/* /health /internal /internal/*
+        respond @legacy_api "Use the workspace at https://tzagent.online" 410
+        @write not method GET HEAD
+        respond @write 405
+        redir * https://tzagent.online{uri} 308
+    }
+}
