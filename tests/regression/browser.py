@@ -52,6 +52,9 @@ class Browser(unittest.TestCase):
         if urlsplit(request.url).netloc != urlsplit(BASE).netloc:
             return route.abort()
         path = urlsplit(request.url).path
+        if path == "/login/register" and request.method == "POST":
+            self.workspace_guest = False
+            return route.fulfill(status=204)
         if not path.startswith("/api/"):
             return route.continue_()
         method = request.method
@@ -151,6 +154,23 @@ class Browser(unittest.TestCase):
         self.page.get_by_role("button", name="登录工作台").click()
         expect(self.page.get_by_role("dialog", name="登录个人工作台")).to_be_visible()
         self.assertEqual(self.requests, [("GET", "/api/access")])
+
+    def test_ui16_registration_confirms_password_before_entering_workspace(self):
+        self.workspace_guest = True
+        self.visit("/", "持仓总览")
+        self.page.get_by_role("button", name=re.compile(r"^注\s*册$")).click()
+        dialog = self.page.get_by_role("dialog", name="注册个人工作台")
+        dialog.get_by_label("用户名").fill("new.user")
+        dialog.get_by_label("密码", exact=True).fill("fixture-long-password")
+        dialog.get_by_label("确认密码").fill("different-password")
+        submit = dialog.get_by_role("button", name=re.compile(r"^注\s*册$"))
+        submit.click()
+        expect(dialog.get_by_text("两次输入的密码不一致。")).to_be_visible()
+        dialog.get_by_label("确认密码").fill("fixture-long-password")
+        with self.page.expect_request("**/login/register") as request:
+            submit.click()
+        self.assertEqual(set(request.value.post_data_json), {"username", "password"})
+        expect(self.page.get_by_role("button", name="退出登录")).to_be_visible()
 
     def test_ui02_portfolio_chart_privacy_add_import_export(self):
         self.visit("/portfolio", "持仓总览")

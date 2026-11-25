@@ -1,6 +1,7 @@
 import os
 import re
 from contextvars import ContextVar
+from contextlib import nullcontext
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
@@ -38,9 +39,9 @@ def workspace_schema(identity):
     return "workspace_" + identity[:48]
 
 
-def initialize_workspace(identity):
+def initialize_workspace(identity, connection=None):
     schema = workspace_schema(identity)
-    with engine.begin() as conn:
+    with (engine.begin() if connection is None else nullcontext(connection)) as conn:
         conn.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:schema, 0))"), {"schema": schema})
         conn.exec_driver_sql(f"CREATE SCHEMA IF NOT EXISTS {schema}")
         Base.metadata.create_all(conn.execution_options(schema_translate_map={None: schema}))
@@ -60,6 +61,8 @@ def init_db():
     if WORKSPACE_ISOLATION:
         if engine.dialect.name != "postgresql":
             raise RuntimeError("Workspace isolation requires PostgreSQL")
+        from services.workspace_accounts import initialize_accounts
+        initialize_accounts()
         return
     from services.asset_types import ASSET_TYPE_VALUES
     from services.transaction_rules import ACTION_CONSTRAINT, ALLOWED_ACTIONS

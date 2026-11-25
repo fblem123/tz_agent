@@ -80,5 +80,26 @@ with TestClient(app, base_url=BASE) as alice, patch("routers.portfolio.fetch_sto
     checked(alice.get("/api/access"), 403)
     enter(alice, "alice")
     assert len(checked(alice.get("/api/portfolio"))["holdings"]) == 1
+    credentials = {"username": "New.User", "password": "fixture-long-password"}
+    proxy = {"X-Tzagent-Login-Secret": key, "X-Tzagent-Auth-Client": "192.0.2.10"}
+    register = "/internal/workspace/login/register"
+    native_login = "/internal/workspace/login/account"
+    bob.cookies.clear()
+    checked(bob.post(register, json=credentials), 403)
+    checked(bob.post(register, headers=proxy, json={**credentials, "password": "short"}), 422)
+    checked(bob.post(register, headers=proxy, json=credentials), 204)
+    nonce = checked(bob.get("/api/access"))["workspace_session"]
+    bob.headers["X-Workspace-Session"] = nonce
+    assert checked(bob.get("/api/portfolio"))["holdings"] == []
+    checked(bob.post(register, headers=proxy, json=credentials), 409)
+    checked(bob.post("/api/logout"), 204)
+    checked(bob.post(native_login, headers=proxy, json={**credentials, "password": "invalid"}), 401)
+    checked(bob.post(native_login, headers=proxy, json={**credentials, "username": "new.user"}), 204)
+    assert checked(bob.get("/api/access"))["workspace_session"] != nonce
+    with patch.dict(os.environ, {"WORKSPACE_RESERVED_USERS": "reserve.me"}):
+        checked(bob.post(register, headers=proxy, json={**credentials, "username": "reserve.me"}), 409)
+    for _ in range(2):
+        checked(bob.post(register, headers=proxy, json=credentials), 409)
+    checked(bob.post(register, headers=proxy, json=credentials), 429)
     bob.close()
-print("PASS user-specific PostgreSQL schemas, assistant, export, idempotency, tampered cookies and stale tab guard")
+print("PASS workspace isolation, registration, password login, duplicate and reserved names, and throttling")

@@ -1,6 +1,8 @@
 """Session endpoints called by the authenticated workspace gateway."""
+import asyncio
 import hashlib
 import hmac
+import json
 import os
 import re
 import secrets
@@ -8,8 +10,11 @@ import time
 
 from fastapi import APIRouter, Header, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
+from starlette.concurrency import run_in_threadpool
+from starlette.requests import ClientDisconnect
 
 from database import WORKSPACE_ISOLATION, initialize_workspace, workspace_id
+from services.workspace_accounts import open_account
 
 router = APIRouter(prefix="/internal", include_in_schema=False)
 COOKIE = "tz_workspace_session"
@@ -25,25 +30,69 @@ def sign(key, payload):
     return hmac.new(key.encode(), f"workspace:{payload}".encode(), hashlib.sha256).hexdigest()
 
 
+def issue_session(key, identity=None, *, redirect=False):
+    payload = f"{int(time.time()) + SESSION_TTL}.{secrets.token_hex(16)}"
+    if identity:
+        payload = f"{identity}.{payload}"
+    headers = {"Cache-Control": "no-store"}
+    response = (RedirectResponse("/portfolio", status_code=303, headers=headers) if redirect else
+                Response(status_code=204, headers=headers))
+    response.set_cookie(COOKIE, f"{payload}.{sign(key, payload)}", max_age=SESSION_TTL,
+                        httponly=True, secure=True, samesite="strict", path="/")
+    return response
+
+
 @router.api_route("/workspace-login", methods=["GET", "POST"])
 def login(request: Request, x_tzagent_login_secret: str = Header(default=""),
           x_tzagent_workspace_user: str = Header(default="")):
     key = secret()
     if not key or not hmac.compare_digest(x_tzagent_login_secret.encode(), key.encode()):
         raise HTTPException(status_code=403, detail="Workspace login required")
-    payload = f"{int(time.time()) + SESSION_TTL}.{secrets.token_hex(16)}"
+    identity = None
     if WORKSPACE_ISOLATION:
         if not re.fullmatch(r"[A-Za-z0-9_.@-]{1,128}", x_tzagent_workspace_user):
             raise HTTPException(status_code=403, detail="Workspace identity required")
         identity = hashlib.sha256(x_tzagent_workspace_user.encode()).hexdigest()
         initialize_workspace(identity)
-        payload = f"{identity}.{payload}"
-    headers = {"Cache-Control": "no-store"}
-    response = (Response(status_code=204, headers=headers) if request.method == "POST" else
-                RedirectResponse("/portfolio", status_code=303, headers=headers))
-    response.set_cookie(COOKIE, f"{payload}.{sign(key, payload)}", max_age=SESSION_TTL,
-                        httponly=True, secure=True, samesite="strict", path="/")
-    return response
+    return issue_session(key, identity, redirect=request.method == "GET")
+
+
+@router.post("/workspace/login/account")
+@router.post("/workspace/login/register")
+async def account(request: Request, x_tzagent_login_secret: str = Header(default=""),
+                  x_tzagent_auth_client: str = Header(default="")):
+    key = secret()
+    if not WORKSPACE_ISOLATION or not key or not hmac.compare_digest(x_tzagent_login_secret.encode(), key.encode()):
+        raise HTTPException(403, "账号入口不可用。")
+    if not x_tzagent_auth_client or len(x_tzagent_auth_client) > 64:
+        raise HTTPException(403, "账号入口不可用。")
+    if request.headers.get("content-type", "").split(";", 1)[0].lower() != "application/json":
+        raise HTTPException(415, "请使用 JSON 格式。")
+    body = bytearray()
+    try:
+        async with asyncio.timeout(5):
+            async for chunk in request.stream():
+                if len(body) + len(chunk) > 4096:
+                    raise HTTPException(413, "请求内容过长。")
+                body.extend(chunk)
+    except (TimeoutError, ClientDisconnect):
+        raise HTTPException(408, "请求未在限定时间内提交。") from None
+    try:
+        data = json.loads(body)
+        username, password = data["username"], data["password"]
+    except (ValueError, TypeError, KeyError):
+        raise HTTPException(422, "请填写有效的用户名和密码。") from None
+    register = request.url.path.endswith("/register")
+    username = username.strip().lower() if isinstance(username, str) else ""
+    if (not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{2,31}", username) or not isinstance(password, str)
+        or not 1 <= len(password) <= 128 or (register and len(password) < 12)):
+        raise HTTPException(422, "用户名需为 3 至 32 位字母、数字或点、下划线、连字符，注册密码至少 12 个字符。")
+    try:
+        password.encode()
+    except UnicodeEncodeError:
+        raise HTTPException(422, "密码包含无效字符。") from None
+    identity = await run_in_threadpool(open_account, username, password, x_tzagent_auth_client, register)
+    return issue_session(key, identity)
 
 
 def session_identity(request):

@@ -14,6 +14,25 @@
             file_server
         }
 
+        @account {
+            path /login/account /login/register
+            method POST
+        }
+        handle @account {
+            route {
+                header Cache-Control "no-store"
+                request_body {
+                    max_size 4096B
+                }
+                rewrite * /internal/workspace{path}
+                reverse_proxy {$TZAGENT_API_UPSTREAM:backend:8000} {
+                    header_up -Authorization
+                    header_up X-Tzagent-Auth-Client {http.request.remote.host}
+                    import /data/tzagent-workspace-auth.caddy
+                }
+            }
+        }
+
         @login path /login
         handle @login {
             route {

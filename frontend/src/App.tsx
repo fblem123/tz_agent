@@ -96,19 +96,38 @@ export default function App() {
   const [loginOpen, setLoginOpen] = useState(false)
   const [loginPending, setLoginPending] = useState(false)
   const [loginError, setLoginError] = useState('')
+  const [loginMode, setLoginMode] = useState<'account' | 'register' | 'legacy'>('account')
 
-  async function signIn({ username, password }: { username: string; password: string }) {
+  function changeLoginMode(mode: typeof loginMode) {
+    setLoginError('')
+    setLoginMode(mode)
+  }
+
+  async function signIn({ username, password, confirmation }: { username: string; password: string; confirmation?: string }) {
+    if (loginMode === 'register' && password !== confirmation) {
+      setLoginError('两次输入的密码不一致。')
+      return
+    }
     setLoginPending(true)
     setLoginError('')
     try {
-      const credentials = new TextEncoder().encode(`${username}:${password}`)
-      const authorization = btoa(Array.from(credentials, (byte) => String.fromCharCode(byte)).join(''))
-      const response = await fetch('/login', { method: 'POST', headers: { Authorization: `Basic ${authorization}` } })
+      let response: Response
+      if (loginMode === 'legacy') {
+        const credentials = new TextEncoder().encode(`${username}:${password}`)
+        const authorization = btoa(Array.from(credentials, (byte) => String.fromCharCode(byte)).join(''))
+        response = await fetch('/login', { method: 'POST', headers: { Authorization: `Basic ${authorization}` } })
+      } else {
+        response = await fetch(`/login/${loginMode}`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password }),
+        })
+      }
       if (response.status === 204) {
         window.location.reload()
         return
       }
-      setLoginError(response.status === 401 ? '用户名或密码错误。' : '暂时无法登录个人工作台。')
+      const result = await response.json().catch(() => ({}))
+      setLoginError(typeof result.detail === 'string' && loginMode !== 'legacy'
+        ? result.detail : response.status === 401 ? '用户名或密码错误。' : '暂时无法进入个人工作台。')
     } catch {
       setLoginError('暂时无法连接，请重试。')
     } finally {
@@ -314,7 +333,10 @@ export default function App() {
                 type="info"
                 message="登录后使用工作台"
                 description="持仓、交易、自选和 AI小助手需要登录后使用。"
-                action={<Button type="primary" onClick={() => setLoginOpen(true)}>登录工作台</Button>}
+                action={<Space>
+                  <Button type="primary" onClick={() => { changeLoginMode('account'); setLoginOpen(true) }}>登录工作台</Button>
+                  <Button onClick={() => { changeLoginMode('register'); setLoginOpen(true) }}>注册</Button>
+                </Space>}
               />
             )}
             {access === 'error' && <Alert showIcon type="error" message="暂时无法检查访问权限，请刷新重试。" />}
@@ -324,17 +346,25 @@ export default function App() {
               <Route path="*" element={<Navigate to="/portfolio" replace />} />
             </Routes>}
           </main>
-          <Modal title="登录个人工作台" open={loginOpen} footer={null} destroyOnClose
+          <Modal title={loginMode === 'register' ? '注册个人工作台' : '登录个人工作台'} open={loginOpen} footer={null} destroyOnClose
             onCancel={() => { setLoginOpen(false); setLoginError('') }}>
-            <Form layout="vertical" onFinish={signIn} preserve={false}>
+            <Form key={loginMode} layout="vertical" onFinish={signIn} preserve={false}>
               {loginError && <Alert type="error" message={loginError} showIcon />}
               <Form.Item label="用户名" name="username" rules={[{ required: true }]}>
-                <Input autoComplete="username" maxLength={128} />
+                <Input autoComplete="username" maxLength={loginMode === 'legacy' ? 128 : 32} />
               </Form.Item>
-              <Form.Item label="密码" name="password" rules={[{ required: true }]}>
-                <Input.Password autoComplete="current-password" maxLength={256} />
+              <Form.Item label="密码" name="password" rules={[{ required: true, min: loginMode === 'register' ? 12 : 1 }]}>
+                <Input.Password autoComplete={loginMode === 'register' ? 'new-password' : 'current-password'}
+                  maxLength={loginMode === 'legacy' ? 256 : 128} />
               </Form.Item>
-              <Button htmlType="submit" type="primary" loading={loginPending}>登录</Button>
+              {loginMode === 'register' && <Form.Item label="确认密码" name="confirmation" rules={[{ required: true }]}>
+                <Input.Password autoComplete="new-password" maxLength={128} />
+              </Form.Item>}
+              <Space wrap>
+                <Button htmlType="submit" type="primary" loading={loginPending}>{loginMode === 'register' ? '注册' : '登录'}</Button>
+                {loginMode !== 'account' && <Button type="link" disabled={loginPending} onClick={() => changeLoginMode('account')}>账号登录</Button>}
+                {loginMode === 'account' && <Button type="link" disabled={loginPending} onClick={() => changeLoginMode('legacy')}>原有账号登录</Button>}
+              </Space>
             </Form>
           </Modal>
         </div>
