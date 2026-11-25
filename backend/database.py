@@ -7,6 +7,7 @@ _DEFAULT_DATA_DIR = os.path.join(_BACKEND_DIR, "data")
 _DEFAULT_DB_PATH = os.path.join(_DEFAULT_DATA_DIR, "investment.db").replace("\\", "/")
 
 DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite:///{_DEFAULT_DB_PATH}")
+ACCOUNT_LEDGER_SCHEMA = "frontend_ledger"
 
 connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
 engine = create_engine(DATABASE_URL, connect_args=connect_args, hide_parameters=True)
@@ -34,12 +35,21 @@ def init_db():
     with engine.begin() as conn:
         if conn.dialect.name == "postgresql":
             conn.execute(text("SELECT pg_advisory_xact_lock(842613901)"))
+        account_ledger = conn.dialect.name == "postgresql" and conn.scalar(text("SELECT current_schema()")) == ACCOUNT_LEDGER_SCHEMA
+        if account_ledger:
+            views = conn.scalar(text("""
+                SELECT count(*) FROM information_schema.views
+                WHERE table_schema = :schema AND table_name IN ('holdings', 'transactions')
+                  AND is_insertable_into = 'YES' AND is_updatable = 'YES'
+            """), {"schema": ACCOUNT_LEDGER_SCHEMA})
+            if views != 2:
+                raise RuntimeError("Account ledger compatibility views are missing")
         Base.metadata.create_all(bind=conn)
         checks = [("transactions", "action", ACTION_CONSTRAINT, ALLOWED_ACTIONS)]
         checks.extend((table, "type", f"ck_{table}_asset_type", ASSET_TYPE_VALUES)
                       for table in ("holdings", "transactions", "watchlist"))
         for table, column, name, values in checks:
-            _ensure_enum_constraint(conn, table, column, name, values)
+            _ensure_enum_constraint(conn, f"public.{table}" if account_ledger else table, column, name, values)
 
 
 def _ensure_enum_constraint(conn, table, column, name, values):
