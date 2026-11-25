@@ -72,7 +72,8 @@ auth_env="$release_root/workspace-session.env"
 python3 "$scratch/deploy/workspace_auth.py" "$auth_env" "$asset_volume/tzagent-workspace-auth.caddy"
 
 docker run -d --name "$api" --restart unless-stopped --network "$network" --cpus 0.45 --memory 384m \
-  --env-file "$backend_env" --env-file "$auth_env" --mount 'type=volume,source=tzagent_current_backend_data,target=/app/data' "tzagent-api:$id" >/dev/null
+  --env-file "$backend_env" --env-file "$auth_env" -e "WORKSPACE_ISOLATION=${WORKSPACE_ISOLATION:-false}" \
+  --mount 'type=volume,source=tzagent_current_backend_data,target=/app/data' "tzagent-api:$id" >/dev/null
 docker run -d --name "$web" --restart unless-stopped --network "$network" --cpus 0.10 --memory 48m \
   --mount "type=bind,source=$release/frontend.conf,target=/etc/nginx/conf.d/default.conf,readonly" "tzagent-web:$id" >/dev/null
 ip() {

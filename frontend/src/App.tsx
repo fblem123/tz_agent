@@ -1,6 +1,6 @@
 import { Routes, Route, Navigate, NavLink, useMatch } from 'react-router-dom'
 import { useEffect, useState } from 'react'
-import { Alert, ConfigProvider, theme as antdTheme, Button, Space, Spin, Switch, Tooltip } from 'antd'
+import { Alert, ConfigProvider, theme as antdTheme, Button, Form, Input, Modal, Space, Spin, Switch, Tooltip } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
 import {
   PieChartOutlined,
@@ -15,6 +15,7 @@ import {
   EyeInvisibleOutlined,
 } from '@ant-design/icons'
 import { useWorkspace } from './context/WorkspaceContext'
+import { setWorkspaceSession, workspaceHeaders } from './api/client'
 import MarketTickerBar from './components/MarketTickerBar'
 import AnalysisDrawer from './components/AnalysisDrawer'
 import QuickTradeModal from './components/QuickTradeModal'
@@ -92,6 +93,41 @@ function ThemeIcon({ isDark }: { isDark: boolean }) {
 
 export default function App() {
   const [access, setAccess] = useState<'loading' | 'guest' | 'member' | 'error'>('loading')
+  const [loginOpen, setLoginOpen] = useState(false)
+  const [loginPending, setLoginPending] = useState(false)
+  const [loginError, setLoginError] = useState('')
+
+  async function signIn({ username, password }: { username: string; password: string }) {
+    setLoginPending(true)
+    setLoginError('')
+    try {
+      const credentials = new TextEncoder().encode(`${username}:${password}`)
+      const authorization = btoa(Array.from(credentials, (byte) => String.fromCharCode(byte)).join(''))
+      const response = await fetch('/login', { method: 'POST', headers: { Authorization: `Basic ${authorization}` } })
+      if (response.status === 204) {
+        window.location.reload()
+        return
+      }
+      setLoginError(response.status === 401 ? '用户名或密码错误。' : '暂时无法登录个人工作台。')
+    } catch {
+      setLoginError('暂时无法连接，请重试。')
+    } finally {
+      setLoginPending(false)
+    }
+  }
+
+  async function signOut() {
+    try {
+      const response = await fetch('/api/logout', { method: 'POST', headers: workspaceHeaders() })
+      if ([204, 401, 403].includes(response.status)) {
+        window.location.replace('/')
+        return
+      }
+    } catch {
+      // Keep the current session until the server confirms logout.
+    }
+    setLoginError('暂时无法退出，请重试。')
+  }
   useEffect(() => {
     const controller = new AbortController()
     async function checkAccess() {
@@ -99,7 +135,13 @@ export default function App() {
         const response = await fetch('/api/access', { signal: controller.signal, cache: 'no-store' })
         if (response.status === 401 || response.status === 403) {
           setAccess('guest')
-        } else if (response.ok && (await response.json()).authenticated === true) {
+        } else if (response.ok) {
+          const status = await response.json()
+          if (status.authenticated !== true) {
+            setAccess('error')
+            return
+          }
+          setWorkspaceSession(status.workspace_session)
           setAccess('member')
         } else {
           setAccess('error')
@@ -216,6 +258,7 @@ export default function App() {
             </div>
 
             <Space size={10} className="app-topbar-actions">
+              {access === 'member' && <Button onClick={() => void signOut()}>退出登录</Button>}
               {access === 'member' && <>
                 <Tooltip title={privacyMode ? '显示真实资产金额' : '隐私模式：隐藏金额（保留涨跌幅）'}>
                   <Button
@@ -263,6 +306,7 @@ export default function App() {
           {access === 'member' && <MarketTickerBar />}
 
           <main className="app-content">
+            {access === 'member' && loginError && <Alert type="error" message={loginError} />}
             {access === 'loading' && <Spin aria-label="正在检查访问权限" />}
             {access === 'guest' && (
               <Alert
@@ -270,7 +314,7 @@ export default function App() {
                 type="info"
                 message="登录后使用工作台"
                 description="持仓、交易、自选和 AI小助手需要登录后使用。"
-                action={<Button type="primary" href="/login">登录工作台</Button>}
+                action={<Button type="primary" onClick={() => setLoginOpen(true)}>登录工作台</Button>}
               />
             )}
             {access === 'error' && <Alert showIcon type="error" message="暂时无法检查访问权限，请刷新重试。" />}
@@ -280,6 +324,19 @@ export default function App() {
               <Route path="*" element={<Navigate to="/portfolio" replace />} />
             </Routes>}
           </main>
+          <Modal title="登录个人工作台" open={loginOpen} footer={null} destroyOnClose
+            onCancel={() => { setLoginOpen(false); setLoginError('') }}>
+            <Form layout="vertical" onFinish={signIn} preserve={false}>
+              {loginError && <Alert type="error" message={loginError} showIcon />}
+              <Form.Item label="用户名" name="username" rules={[{ required: true }]}>
+                <Input autoComplete="username" maxLength={128} />
+              </Form.Item>
+              <Form.Item label="密码" name="password" rules={[{ required: true }]}>
+                <Input.Password autoComplete="current-password" maxLength={256} />
+              </Form.Item>
+              <Button htmlType="submit" type="primary" loading={loginPending}>登录</Button>
+            </Form>
+          </Modal>
         </div>
 
         {/* 全局复用的个股 K 线 / 基金净值深度诊断抽屉 */}

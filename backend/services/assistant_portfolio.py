@@ -8,7 +8,7 @@ from pathlib import Path
 
 from sqlalchemy import select
 
-from database import SessionLocal
+from database import workspace_id, workspace_session
 from models import Holding
 from services.assistant_model import QueryIntent
 from services.fund import fetch_funds
@@ -44,12 +44,12 @@ def _holdings(asset_type):
     query = select(Holding)
     if asset_type != "all":
         query = query.where(Holding.type == asset_type)
-    with SessionLocal() as db:
+    with workspace_session() as db:
         return db.scalars(query.order_by(Holding.id).limit(MAX_HOLDINGS + 1)).all()
 
 
 async def query_portfolio(intent: QueryIntent, owner: str, industries: dict):
-    if owner != "owner":
+    if owner != (workspace_id.get() or "owner"):
         raise PermissionError()
     if intent.operation == "unsupported":
         return {"message": "支持仓位占比排行、缺失或过旧行情查询和行业汇总。该问题涉及的指标或操作暂不支持。", "rows": []}

@@ -131,6 +131,20 @@ export default function Portfolio() {
     load()
   }
 
+  const handleExport = async () => {
+    try {
+      const { data } = await portfolioApi.exportCsv()
+      const url = URL.createObjectURL(data)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = 'holdings.csv'
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(url), 1000)
+    } catch (error) {
+      message.error(apiErrorMessage(error, '导出 CSV 失败'))
+    }
+  }
+
   const handleImport = async (file: File) => {
     try {
       const res = await portfolioApi.import(file)
@@ -646,7 +660,7 @@ export default function Portfolio() {
               >
                 <Button icon={<UploadOutlined />}>导入 CSV</Button>
               </Upload>
-              <Button icon={<DownloadOutlined />} href={portfolioApi.exportCsv()} download>
+              <Button icon={<DownloadOutlined />} onClick={() => void handleExport()}>
                 导出 CSV
               </Button>
               <Button type="primary" icon={<PlusOutlined />} onClick={openAdd}>

@@ -1,6 +1,6 @@
 from contextlib import asynccontextmanager
 import aiohttp
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from database import init_db
@@ -44,10 +44,12 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.add_middleware(workspace_access.WorkspaceScope)
 app.add_middleware(RequestTelemetry)
 
 app.include_router(internal_telemetry.router)
 app.include_router(workspace_access.router)
+app.add_api_route("/api/logout", workspace_access.logout, methods=["POST"], status_code=204)
 app.include_router(portfolio.router)
 app.include_router(assistant.router)
 app.include_router(transactions.router)
@@ -61,8 +63,11 @@ def health():
 
 
 @app.get("/api/access")
-def access():
-    return {"authenticated": True}
+def access(request: Request):
+    result = {"authenticated": True}
+    if nonce := request.scope.get("workspace_nonce"):
+        result["workspace_session"] = nonce
+    return result
 
 
 @app.get("/api/market/indices")

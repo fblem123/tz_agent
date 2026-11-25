@@ -12,6 +12,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
+from database import workspace_id
 from models import Holding, Transaction, TransactionRequest
 from services.codes import normalize_asset_code
 from services.transaction_rules import TradeAction, TransactionCreate
@@ -73,7 +74,7 @@ def _lock_asset(db, asset_type, code):
     if db.get_bind().dialect.name == "postgresql":
         # Serialize trades even when the first buy has not created a holding row yet.
         db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:asset, 0))"),
-                   {"asset": f"investment-trade:{asset_type}:{code}"})
+                   {"asset": f"investment-trade:{workspace_id.get() or 'legacy'}:{asset_type}:{code}"})
 
 
 def _lock_holding(body: TransactionCreate, db: Session):
@@ -117,7 +118,7 @@ def _remaining_after_sell(body, holding, quantity):
     return float(available - quantity)
 
 
-# This application has one shared ledger. Scope must come from the server.
+# The current workspace's schema already scopes idempotency records.
 ACCOUNT_ID = "default-ledger"
 
 

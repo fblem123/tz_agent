@@ -8,6 +8,7 @@ from publish_assets import asset_names
 
 WORKSPACE_ROUTES = {
     "/api/access": {"get"},
+    "/api/logout": {"post"},
     "/api/portfolio": {"get", "post"},
     "/api/portfolio/{holding_id}": {"put", "delete"},
     "/api/portfolio/demo": {"post"},

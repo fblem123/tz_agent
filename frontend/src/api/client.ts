@@ -10,6 +10,21 @@ const api = axios.create({
   timeout: 30000,
 })
 
+let workspaceSession: string | undefined
+
+export function setWorkspaceSession(value?: string) {
+  workspaceSession = value
+}
+
+export function workspaceHeaders() {
+  return workspaceSession ? { 'X-Workspace-Session': workspaceSession } : undefined
+}
+
+api.interceptors.request.use((config) => {
+  if (workspaceSession) config.headers.set('X-Workspace-Session', workspaceSession)
+  return config
+})
+
 // 实时行情与大盘指数查询
 export const marketApi = {
   indices: () => api.get<MarketIndex[]>('/market/indices'),
@@ -24,7 +39,7 @@ export const portfolioApi = {
   update: (id: number, data: Partial<Omit<HoldingInput, 'type' | 'code'>>) => api.put<HoldingRecord>(`/portfolio/${id}`, data),
   remove: (id: number) => api.delete<{ ok: boolean }>(`/portfolio/${id}`),
   seedDemo: () => api.post<{ added: number }>('/portfolio/demo'),
-  exportCsv: () => `${api.defaults.baseURL}/portfolio/export/csv`,
+  exportCsv: () => api.get<Blob>('/portfolio/export/csv', { responseType: 'blob' }),
   import: (file: File) => {
     const form = new FormData()
     form.append('file', file)

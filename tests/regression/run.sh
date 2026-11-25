@@ -6,7 +6,7 @@ export PYTHONPATH="$PWD/backend"
 # Eliminate inherited deployment settings before any Python process imports the app.
 while IFS= read -r name; do
   case "$name" in
-    AI_*|OBS_*|MODEL_*|LANGFUSE_*|DATABASE_URL) unset "$name" ;;
+    AI_*|OBS_*|MODEL_*|LANGFUSE_*|WORKSPACE_*|DATABASE_URL) unset "$name" ;;
   esac
 done < <(compgen -e)
 python_bin=${PYTHON_BIN:-python3}
@@ -20,9 +20,10 @@ for attempt in {1..60}; do
   sleep .25
 done
 docker exec "$pg" createdb -U postgres telemetry_final
+docker exec "$pg" createdb -U postgres workspace_isolation
 export OBS_TEST_PG=$(docker port "$pg" 5432 | awk -F: '{print $NF}')
 
-suites=(core asset_audit assistant assistant_disconnect telemetry)
+suites=(core asset_audit assistant assistant_disconnect telemetry workspace_isolation)
 pids=()
 for suite in "${suites[@]}"; do
   "$python_bin" "tests/regression/$suite.py" >"$logs/$suite.log" 2>&1 &

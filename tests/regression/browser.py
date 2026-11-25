@@ -148,7 +148,8 @@ class Browser(unittest.TestCase):
         nav = self.page.get_by_role("navigation")
         nav.get_by_role("link", name="AI小助手").click()
         expect(self.page.get_by_role("heading", name="AI小助手")).to_be_visible()
-        expect(self.page.get_by_role("link", name="登录工作台")).to_have_attribute("href", "/login")
+        self.page.get_by_role("button", name="登录工作台").click()
+        expect(self.page.get_by_role("dialog", name="登录个人工作台")).to_be_visible()
         self.assertEqual(self.requests, [("GET", "/api/access")])
 
     def test_ui02_portfolio_chart_privacy_add_import_export(self):
@@ -164,7 +165,7 @@ class Browser(unittest.TestCase):
             self.page.locator("input[type=file]").set_input_files(
                 {"name": "holdings.csv", "mimeType": "text/csv", "buffer": b"type,code\nstock,600036"})
         with self.page.expect_download() as download:
-            self.page.get_by_role("link", name="导出 CSV").click()
+            self.page.get_by_role("button", name="导出 CSV").click()
         self.assertEqual(download.value.suggested_filename, "holdings.csv")
 
     def test_ui03_watchlist_filter_and_analysis_drawer(self):
@@ -280,7 +281,7 @@ class Browser(unittest.TestCase):
         self.authenticated = False
         self.visit("/portfolio-assistant", "AI小助手")
         self.page.get_by_label("账本所有者访问令牌").fill("synthetic-credential-" * 3)
-        self.page.get_by_role("button", name=re.compile(r"登\s*录")).click()
+        self.page.get_by_role("button", name=re.compile(r"^登\s*录$")).click()
         self.page.get_by_role("button", name="我当前占比最高的五个持仓是什么？").click()
         expect(self.page.get_by_text("回归持仓结果")).to_be_visible()
         expect(self.page.get_by_text("100%", exact=True)).to_be_visible()

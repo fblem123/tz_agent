@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Alert, Button, Form, Input, Space, Table, Typography } from 'antd'
 import type { TableColumnsType } from 'antd'
 import { useWorkspace } from '../context/WorkspaceContext'
+import { workspaceHeaders } from '../api/client'
 
 const suggestions = ['我当前占比最高的五个持仓是什么？', '哪些持仓没有最新行情？', '按行业汇总我的仓位。']
 const fieldLabels = { asset_type: '资产类型', price: '价格', nav: '净值', quote_time: '行情时间', value: '估值', industry: '行业' }
@@ -59,7 +60,9 @@ class AssistantHttpError extends Error {
 }
 
 async function request(path: 'status' | 'session' | 'query', options: RequestInit) {
-  const response = await fetch('/api/assistant/' + path, options)
+  const headers = new Headers(options.headers)
+  for (const [name, value] of Object.entries(workspaceHeaders() ?? {})) headers.set(name, value)
+  const response = await fetch('/api/assistant/' + path, { ...options, headers })
   if (!response.ok) {
     const body: { detail?: unknown } = await response.json().catch(() => ({}))
     const message = typeof body.detail === 'string' ? body.detail : '助手请求失败。'

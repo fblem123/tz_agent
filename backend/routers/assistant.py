@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, StringConstraints, ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.requests import ClientDisconnect
 
+from database import WORKSPACE_ISOLATION, workspace_id
 from services.assistant_model import ModelBudgetError, ModelError
 from services.observability import SSE_EVENTS, mark_owner
 from services.assistant_portfolio import PortfolioError, query_portfolio
@@ -64,6 +65,10 @@ def _sign(token, payload):
 
 
 def require_owner(request: Request):
+    if WORKSPACE_ISOLATION:
+        if identity := workspace_id.get():
+            return identity
+        raise HTTPException(401, "请先登录个人工作台。")
     token = _owner_token()
     session = request.cookies.get(COOKIE, "")
     if token and len(session) < 150 and session.isascii():
@@ -92,13 +97,16 @@ def status(request: Request, response: Response):
         authenticated = False
     return {
         "model_configured": request.app.state.assistant_model is not None,
-        "session_configured": _owner_token() is not None,
+        "session_configured": WORKSPACE_ISOLATION or _owner_token() is not None,
         "authenticated": authenticated,
     }
 
 
 @router.post("/session", status_code=204)
 async def create_session(request: Request):
+    if WORKSPACE_ISOLATION:
+        require_owner(request)
+        return Response(status_code=204, headers={"Cache-Control": "no-store"})
     token = _owner_token()
     if not token:
         raise HTTPException(503, "未配置账本所有者访问令牌。")

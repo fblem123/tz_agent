@@ -24,6 +24,7 @@
                 rewrite * /internal/workspace-login
                 reverse_proxy {$TZAGENT_API_UPSTREAM:backend:8000} {
                     header_up -Authorization
+                    header_up X-Tzagent-Workspace-User {http.auth.user.id}
                     import /data/tzagent-workspace-auth.caddy
                 }
             }
@@ -33,12 +34,7 @@
         handle @private_api {
             route {
                 header Cache-Control "no-store"
-                @basic header Authorization "Basic *"
-                basic_auth @basic {
-                    import /etc/caddy/users
-                }
-                @browser not header Authorization "Basic *"
-                forward_auth @browser {$TZAGENT_API_UPSTREAM:backend:8000} {
+                forward_auth {$TZAGENT_API_UPSTREAM:backend:8000} {
                     uri /internal/workspace-auth
                 }
                 request_body {

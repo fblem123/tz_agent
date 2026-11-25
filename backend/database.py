@@ -1,4 +1,6 @@
 import os
+import re
+from contextvars import ContextVar
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
@@ -8,6 +10,8 @@ _DEFAULT_DB_PATH = os.path.join(_DEFAULT_DATA_DIR, "investment.db").replace("\\"
 
 DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite:///{_DEFAULT_DB_PATH}")
 ACCOUNT_LEDGER_SCHEMA = "frontend_ledger"
+WORKSPACE_ISOLATION = os.getenv("WORKSPACE_ISOLATION", "false").lower() == "true"
+workspace_id = ContextVar("workspace_id", default=None)
 
 connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
 engine = create_engine(DATABASE_URL, connect_args=connect_args, hide_parameters=True)
@@ -18,8 +22,32 @@ class Base(DeclarativeBase):
     pass
 
 
+def workspace_session():
+    if not WORKSPACE_ISOLATION:
+        return SessionLocal()
+    identity = workspace_id.get()
+    if identity is None:
+        raise RuntimeError("Workspace identity is required")
+    bind = engine.execution_options(schema_translate_map={None: workspace_schema(identity)})
+    return SessionLocal(bind=bind)
+
+
+def workspace_schema(identity):
+    if not re.fullmatch(r"[0-9a-f]{64}", identity):
+        raise ValueError("Invalid workspace identity")
+    return "workspace_" + identity[:48]
+
+
+def initialize_workspace(identity):
+    schema = workspace_schema(identity)
+    with engine.begin() as conn:
+        conn.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:schema, 0))"), {"schema": schema})
+        conn.exec_driver_sql(f"CREATE SCHEMA IF NOT EXISTS {schema}")
+        Base.metadata.create_all(conn.execution_options(schema_translate_map={None: schema}))
+
+
 def get_db():
-    db = SessionLocal()
+    db = workspace_session()
     try:
         yield db
     finally:
@@ -29,6 +57,10 @@ def get_db():
 def init_db():
     os.makedirs(_DEFAULT_DATA_DIR, exist_ok=True)
     import models  # noqa: F401
+    if WORKSPACE_ISOLATION:
+        if engine.dialect.name != "postgresql":
+            raise RuntimeError("Workspace isolation requires PostgreSQL")
+        return
     from services.asset_types import ASSET_TYPE_VALUES
     from services.transaction_rules import ACTION_CONSTRAINT, ALLOWED_ACTIONS
 
