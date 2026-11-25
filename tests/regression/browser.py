@@ -207,6 +207,23 @@ class Browser(unittest.TestCase):
             page.goto(BASE + "/portfolio-assistant", wait_until="domcontentloaded")
             expect(title).to_have_count(0)
 
+    def test_ui20_cover_preview_follows_mouse_and_respects_reduced_motion(self):
+        self.page.goto(BASE + "/", wait_until="domcontentloaded")
+        hero = self.page.locator(".cover-hero")
+        card = hero.locator(".cover-preview-window")
+        bounds = hero.bounding_box()
+        neutral = card.evaluate("(card) => getComputedStyle(card).transform")
+        self.page.mouse.move(bounds["x"] + bounds["width"] * 0.85, bounds["y"] + bounds["height"] * 0.35)
+        self.page.wait_for_function(
+            "neutral => getComputedStyle(document.querySelector('.cover-preview-window')).transform !== neutral",
+            arg=neutral,
+        )
+        self.page.mouse.move(2, 2)
+        expect(card).to_have_css("transform", neutral)
+        self.page.emulate_media(reduced_motion="reduce")
+        self.page.mouse.move(bounds["x"] + bounds["width"] * 0.85, bounds["y"] + bounds["height"] * 0.35)
+        expect(card).to_have_css("transform", "none")
+
     def test_ui17_mcp_token_available_from_assistant(self):
         self.mcp_enabled = True
         self.visit("/portfolio-assistant", "AI小助手")

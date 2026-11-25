@@ -219,6 +219,33 @@ body {
 
 .cover-form-loading:empty, .cover-page [hidden] { display: none; }
 
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .cover-preview {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+  }
+
+  .cover-preview::before {
+    position: absolute;
+    inset: -22%;
+    z-index: -1;
+    content: '';
+    pointer-events: none;
+    background: radial-gradient(ellipse at center, #c6d7ff 0%, transparent 63%);
+    transform: translate(calc(var(--cursor-x, 0) * 54px), calc(var(--cursor-y, 0) * 42px));
+    transition: transform 180ms ease-out;
+  }
+
+  .cover-preview-window {
+    transform: perspective(900px)
+      translate3d(calc(var(--cursor-x, 0) * 10px), calc(var(--cursor-y, 0) * 8px), 0)
+      rotateX(calc(var(--cursor-y, 0) * -3deg))
+      rotateY(calc(var(--cursor-x, 0) * 4deg));
+    transition: transform 180ms ease-out;
+  }
+}
+
 @media (max-width: 760px) {
   .cover-width { width: calc(100% - 40px); }
   .cover-header { min-height: 64px; }

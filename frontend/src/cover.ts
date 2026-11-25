@@ -1,4 +1,5 @@
 import { readWorkspaceAccess } from './app/workspaceAccess'
+import './app/coverMotion'
 import './app/recoverStaleAssets'
 
 const params = new URLSearchParams(window.location.search)
