@@ -1,48 +1,109 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Alert, Button, ConfigProvider, Form, Input, Modal, Space } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
 
 export type LoginMode = 'account' | 'register' | 'legacy'
+
+type Credentials = {
+  identifier: string
+  code?: string
+  password: string
+  confirmation?: string
+}
+
+async function responseMessage(response: Response, fallback: string) {
+  const result = await response.json().catch(() => ({}))
+  return typeof result.detail === 'string' ? result.detail : fallback
+}
 
 export default function WorkspaceLogin({ initialMode, onClose, onSuccess }: {
   initialMode: LoginMode
   onClose: () => void
   onSuccess: () => void
 }) {
+  const [form] = Form.useForm<Credentials>()
   const [loginPending, setLoginPending] = useState(false)
   const [loginError, setLoginError] = useState('')
   const [loginMode, setLoginMode] = useState<LoginMode>(initialMode)
+  const [codeSending, setCodeSending] = useState(false)
+  const [codeMessage, setCodeMessage] = useState('')
+  const [cooldownUntil, setCooldownUntil] = useState(0)
+  const [secondsLeft, setSecondsLeft] = useState(0)
+  const registering = loginMode === 'register'
+  const legacy = loginMode === 'legacy'
 
-  function changeLoginMode(mode: typeof loginMode) {
+  useEffect(() => {
+    if (!cooldownUntil) return
+    function refreshCooldown() {
+      setSecondsLeft(Math.max(0, Math.ceil((cooldownUntil - Date.now()) / 1000)))
+      if (Date.now() >= cooldownUntil) setCooldownUntil(0)
+    }
+    const timer = window.setInterval(refreshCooldown, 1000)
+    refreshCooldown()
+    return () => window.clearInterval(timer)
+  }, [cooldownUntil])
+
+  function changeLoginMode(mode: LoginMode) {
+    form.resetFields()
     setLoginError('')
+    setCodeMessage('')
     setLoginMode(mode)
   }
 
-  async function signIn({ username, password, confirmation }: { username: string; password: string; confirmation?: string }) {
-    if (loginMode === 'register' && password !== confirmation) {
+  async function sendCode() {
+    if (codeSending || secondsLeft > 0) return
+    setCodeSending(true)
+    setLoginError('')
+    setCodeMessage('')
+    try {
+      const { identifier } = await form.validateFields(['identifier']).catch(() => ({ identifier: '' }))
+      if (!identifier) return
+      const response = await fetch('/login/register/code', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: identifier.trim() }),
+      })
+      if (response.status === 204) {
+        setCooldownUntil(Date.now() + 60_000)
+        setSecondsLeft(60)
+        setCodeMessage('如果邮箱可注册，验证码已发送，请查收。')
+      } else {
+        setLoginError(await responseMessage(response, '验证码发送失败，请稍后重试。'))
+      }
+    } catch {
+      setLoginError('暂时无法连接，请重试。')
+    } finally {
+      setCodeSending(false)
+    }
+  }
+
+  async function signIn({ identifier, password, code, confirmation }: Credentials) {
+    if (registering && password !== confirmation) {
       setLoginError('两次输入的密码不一致。')
       return
     }
+    const account = identifier.trim()
     setLoginPending(true)
     setLoginError('')
     try {
       let response: Response
-      if (loginMode === 'legacy') {
-        const credentials = new TextEncoder().encode(`${username}:${password}`)
+      if (legacy) {
+        const credentials = new TextEncoder().encode(`${account}:${password}`)
         const authorization = btoa(Array.from(credentials, (byte) => String.fromCharCode(byte)).join(''))
         response = await fetch('/login', { method: 'POST', headers: { Authorization: `Basic ${authorization}` } })
       } else {
+        const payload = registering ? { email: account, password, code }
+          : account.includes('@') ? { email: account, password } : { username: account, password }
         response = await fetch(`/login/${loginMode}`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password }),
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
         })
       }
       if (response.status === 204) {
         onSuccess()
         return
       }
-      const result = await response.json().catch(() => ({}))
-      setLoginError(typeof result.detail === 'string' && loginMode !== 'legacy'
-        ? result.detail : response.status === 401 ? '用户名或密码错误。' : '暂时无法进入个人工作台。')
+      setLoginError(legacy
+        ? response.status === 401 ? '用户名或密码错误。' : '暂时无法进入个人工作台。'
+        : await responseMessage(response, '暂时无法进入个人工作台。'))
     } catch {
       setLoginError('暂时无法连接，请重试。')
     } finally {
@@ -52,23 +113,45 @@ export default function WorkspaceLogin({ initialMode, onClose, onSuccess }: {
 
   return (
     <ConfigProvider locale={zhCN}>
-      <Modal title={loginMode === 'register' ? '注册个人工作台' : '登录个人工作台'} open footer={null} destroyOnClose
+      <Modal title={registering ? '注册个人工作台' : '登录个人工作台'} open footer={null} destroyOnClose
         onCancel={onClose}>
-        <Form key={loginMode} layout="vertical" onFinish={signIn} preserve={false}>
+        <Form form={form} key={loginMode} layout="vertical" onFinish={signIn} preserve={false}
+          onValuesChange={(changed: Partial<Credentials>) => {
+            if (registering && 'identifier' in changed) {
+              form.setFieldValue('code', undefined)
+              setCodeMessage('')
+            }
+          }}>
           {loginError && <Alert type="error" message={loginError} showIcon />}
-          <Form.Item label="用户名" name="username" rules={[{ required: true }]}>
-            <Input autoComplete="username" maxLength={loginMode === 'legacy' ? 128 : 32} />
+          {codeMessage && <Alert type="success" message={codeMessage} showIcon role="status" />}
+          <Form.Item label={registering ? '邮箱' : legacy ? '用户名' : '邮箱或用户名'} name="identifier"
+            rules={registering
+              ? [{ required: true, type: 'email', transform: (value: string | undefined) => value?.trim(), message: '请填写有效的邮箱地址。' }]
+              : [{ required: true, whitespace: true }]}>
+            <Input type={registering ? 'email' : 'text'} autoComplete={registering ? 'email' : 'username'}
+              maxLength={legacy ? 128 : 254} disabled={codeSending} />
           </Form.Item>
-          <Form.Item label="密码" name="password" rules={[{ required: true, min: loginMode === 'register' ? 12 : 1 }]}>
-            <Input.Password autoComplete={loginMode === 'register' ? 'new-password' : 'current-password'}
-              maxLength={loginMode === 'legacy' ? 256 : 128} />
+          {registering && <>
+            <Form.Item>
+              <Button loading={codeSending} disabled={loginPending || secondsLeft > 0} onClick={() => void sendCode()}>
+                {secondsLeft > 0 ? `${secondsLeft} 秒后可重发` : '发送验证码'}
+              </Button>
+            </Form.Item>
+            <Form.Item label="邮箱验证码" name="code"
+              rules={[{ required: true, pattern: /^[0-9]{6}$/, message: '请输入六位邮箱验证码。' }]}>
+              <Input autoComplete="one-time-code" inputMode="numeric" maxLength={6} />
+            </Form.Item>
+          </>}
+          <Form.Item label="密码" name="password" rules={[{ required: true, min: registering ? 12 : 1 }]}>
+            <Input.Password autoComplete={registering ? 'new-password' : 'current-password'}
+              maxLength={legacy ? 256 : 128} />
           </Form.Item>
-          {loginMode === 'register' && <Form.Item label="确认密码" name="confirmation" rules={[{ required: true }]}>
+          {registering && <Form.Item label="确认密码" name="confirmation" rules={[{ required: true }]}>
             <Input.Password autoComplete="new-password" maxLength={128} />
           </Form.Item>}
           <Space wrap>
-            <Button htmlType="submit" type="primary" loading={loginPending}>{loginMode === 'register' ? '注册' : '登录'}</Button>
-            {loginMode !== 'account' && <Button type="link" disabled={loginPending} onClick={() => changeLoginMode('account')}>账号登录</Button>}
+            <Button htmlType="submit" type="primary" loading={loginPending} disabled={codeSending}>{registering ? '注册' : '登录'}</Button>
+            {loginMode !== 'account' && <Button type="link" disabled={loginPending || codeSending} onClick={() => changeLoginMode('account')}>账号登录</Button>}
             {loginMode === 'account' && <Button type="link" disabled={loginPending} onClick={() => changeLoginMode('legacy')}>原有账号登录</Button>}
           </Space>
         </Form>

@@ -53,6 +53,8 @@ class Browser(unittest.TestCase):
         if urlsplit(request.url).netloc != urlsplit(BASE).netloc:
             return route.abort()
         path = urlsplit(request.url).path
+        if path == "/login/register/code" and request.method == "POST":
+            return route.fulfill(status=204)
         if path in ("/login/register", "/login/account") and request.method == "POST":
             self.workspace_guest = False
             return route.fulfill(status=204)
@@ -161,10 +163,11 @@ class Browser(unittest.TestCase):
         self.assertTrue(self.requests)
         self.assertTrue(all(request == ("GET", "/api/access") for request in self.requests))
         dialog = self.page.get_by_role("dialog", name="登录个人工作台")
-        dialog.get_by_label("用户名").fill("existing.user")
+        dialog.get_by_label("邮箱或用户名").fill("existing@example.com")
         dialog.get_by_label("密码", exact=True).fill("fixture-password")
-        with self.page.expect_request("**/login/account"):
+        with self.page.expect_request("**/login/account") as login_request:
             dialog.get_by_role("button", name=re.compile(r"^登\s*录$")).click()
+        self.assertEqual(login_request.value.post_data_json["email"], "existing@example.com")
         expect(self.page).to_have_url(BASE + "/portfolio-assistant")
         expect(self.page.get_by_role("button", name="退出登录")).to_be_visible()
 
@@ -174,7 +177,12 @@ class Browser(unittest.TestCase):
         expect(self.page.get_by_role("heading", name=re.compile("让投资账本"))).to_be_visible()
         self.page.get_by_role("link", name="注册账号").click()
         dialog = self.page.get_by_role("dialog", name="注册个人工作台")
-        dialog.get_by_label("用户名").fill("new.user")
+        dialog.get_by_label("邮箱", exact=True).fill("new@example.com")
+        with self.page.expect_request("**/login/register/code") as code_request:
+            dialog.get_by_role("button", name="发送验证码").click()
+        self.assertEqual(code_request.value.post_data_json, {"email": "new@example.com"})
+        expect(dialog.get_by_role("button", name=re.compile("秒后可重发"))).to_be_disabled()
+        dialog.get_by_label("邮箱验证码").fill("012345")
         dialog.get_by_label("密码", exact=True).fill("fixture-long-password")
         dialog.get_by_label("确认密码").fill("different-password")
         submit = dialog.get_by_role("button", name=re.compile(r"^注\s*册$"))
@@ -183,7 +191,9 @@ class Browser(unittest.TestCase):
         dialog.get_by_label("确认密码").fill("fixture-long-password")
         with self.page.expect_request("**/login/register") as request:
             submit.click()
-        self.assertEqual(set(request.value.post_data_json), {"username", "password"})
+        self.assertEqual(request.value.post_data_json, {
+            "email": "new@example.com", "code": "012345", "password": "fixture-long-password",
+        })
         expect(self.page.get_by_role("button", name="退出登录")).to_be_visible()
 
     def test_ui18_mobile_cover_opens_the_workspace_for_an_existing_session(self):

@@ -46,6 +46,10 @@ docker compose up -d --build
 
 部署后访问 `http://localhost:3000`。域名部署的访客可在首页登录或注册，已有会话可直接进入工作台。业务页面仍使用原路径，未登录时会回到首页的登录表单。
 
+启用 PostgreSQL 私有工作台时，新用户通过邮箱、六位验证码和至少 12 个字符的密码注册。验证码有效期为 10 分钟，60 秒可重发，同一个验证码最多尝试 5 次。注册成功后可用邮箱与密码登录。已有用户名账号继续使用原用户名和密码。
+
+生产发布前，将已授权的 SMTP 主机、发件邮箱、用户名、授权码和加密方式填写到传给 `deploy/release.sh` 的私有后端环境文件。字段见 [.env.example](.env.example)。后端支持 STARTTLS 和 SSL，启动后会在 PostgreSQL 增量创建验证码表，已注册账号的工作台归属继续由原 identity 决定。未配置 SMTP 时验证码发送接口返回 503，已有账号仍可登录。回滚时恢复上一发布的网关配置和服务，验证码表可保留。
+
 ## AI小助手
 
 复制根目录的 `.env.example` 为 `.env`，填写获授权的 `AI_MODEL_URL`（完整的 Chat Completions POST 地址）、`AI_MODEL_NAME` 和 `AI_MODEL_API_KEY`。服务须支持 `response_format.type=json_schema`、严格结构化输出以及 `max_tokens`。模型请求只发送用户问题和意图定义，持仓明细与计算结果留在应用内。仅配置状态可通过接口查看。Docker Compose 会注入这些变量。本地直接启动后端时，需将变量加载进启动进程的环境。

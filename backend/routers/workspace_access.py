@@ -14,7 +14,8 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 
 from database import WORKSPACE_ISOLATION, initialize_workspace, workspace_id
-from services.workspace_accounts import open_account
+from services.workspace_accounts import open_account, register_account, send_signup_code
+from services.workspace_mail import normalize_email
 
 router = APIRouter(prefix="/internal", include_in_schema=False)
 COOKIE = "tz_workspace_session"
@@ -59,6 +60,7 @@ def login(request: Request, x_tzagent_login_secret: str = Header(default=""),
 
 @router.post("/workspace/login/account")
 @router.post("/workspace/login/register")
+@router.post("/workspace/login/register/code")
 async def account(request: Request, x_tzagent_login_secret: str = Header(default=""),
                   x_tzagent_auth_client: str = Header(default="")):
     key = secret()
@@ -79,19 +81,43 @@ async def account(request: Request, x_tzagent_login_secret: str = Header(default
         raise HTTPException(408, "请求未在限定时间内提交。") from None
     try:
         data = json.loads(body)
-        username, password = data["username"], data["password"]
-    except (ValueError, TypeError, KeyError):
-        raise HTTPException(422, "请填写有效的用户名和密码。") from None
-    register = request.url.path.endswith("/register")
-    username = username.strip().lower() if isinstance(username, str) else ""
-    if (not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{2,31}", username) or not isinstance(password, str)
-        or not 1 <= len(password) <= 128 or (register and len(password) < 12)):
-        raise HTTPException(422, "用户名需为 3 至 32 位字母、数字或点、下划线、连字符，注册密码至少 12 个字符。")
+        if not isinstance(data, dict):
+            raise ValueError
+    except (ValueError, TypeError):
+        raise HTTPException(422, "请填写有效的账号信息。") from None
+
+    action = request.url.path.rsplit("/", 1)[-1]
+    if action != "account" or "email" in data:
+        try:
+            identifier = normalize_email(data.get("email"))
+        except ValueError:
+            raise HTTPException(422, "请填写有效的邮箱地址。") from None
+    else:
+        username = data.get("username")
+        identifier = username.strip().lower() if isinstance(username, str) else ""
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{2,31}", identifier):
+            raise HTTPException(422, "请填写有效的邮箱或用户名。")
+
+    if action == "code":
+        await run_in_threadpool(send_signup_code, identifier, x_tzagent_auth_client, key)
+        return Response(status_code=204, headers={"Cache-Control": "no-store"})
+
+    password = data.get("password")
+    minimum = 12 if action == "register" else 1
+    if not isinstance(password, str) or not minimum <= len(password) <= 128:
+        raise HTTPException(422, f"密码长度需要在 {minimum} 至 128 个字符之间。")
     try:
         password.encode()
     except UnicodeEncodeError:
         raise HTTPException(422, "密码包含无效字符。") from None
-    identity = await run_in_threadpool(open_account, username, password, x_tzagent_auth_client, register)
+
+    if action == "register":
+        code = data.get("code")
+        if not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code):
+            raise HTTPException(422, "请输入六位邮箱验证码。")
+        identity = await run_in_threadpool(register_account, identifier, password, code, x_tzagent_auth_client, key)
+    else:
+        identity = await run_in_threadpool(open_account, identifier, password, x_tzagent_auth_client)
     return issue_session(key, identity)
 
 

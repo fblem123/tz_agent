@@ -28,7 +28,7 @@
         }
 
         @account {
-            path /login/account /login/register
+            path /login/account /login/register /login/register/code
             method POST
         }
         handle @account {

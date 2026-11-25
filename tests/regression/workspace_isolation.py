@@ -1,19 +1,24 @@
 """Verify PostgreSQL data isolation with two independently authenticated clients."""
 import os
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 
 key = "isolated-workspace-fixture-signing-key"
 os.environ.update(
     WORKSPACE_ISOLATION="true", WORKSPACE_SESSION_SECRET=key,
     DATABASE_URL=f"postgresql+psycopg://postgres:obs-fixture@127.0.0.1:{os.environ['OBS_TEST_PG']}/workspace_isolation",
 )
+from database import engine, initialize_workspace
 from main import app
 from routers.mcp_access import sign_token
 from services.portfolio_queries import QueryIntent
+from services.workspace_accounts import CODE_ATTEMPTS, CODE_TTL, digest
 
 BASE = "https://workspace.test"
 login = "/internal/workspace-login"
@@ -93,26 +98,82 @@ with TestClient(app, base_url=BASE) as alice, patch("routers.portfolio.fetch_sto
     checked(alice.get("/api/access"), 403)
     enter(alice, "alice")
     assert len(checked(alice.get("/api/portfolio"))["holdings"]) == 1
-    credentials = {"username": "New.User", "password": "fixture-long-password"}
     proxy = {"X-Tzagent-Login-Secret": key, "X-Tzagent-Auth-Client": "192.0.2.10"}
     register = "/internal/workspace/login/register"
+    send_code = register + "/code"
     native_login = "/internal/workspace/login/account"
+    address = "new.user@example.org"
+    credentials = {"email": "New.User@Example.ORG", "password": "fixture-long-password"}
+    smtp_config = {
+        "WORKSPACE_SMTP_HOST": "smtp.example.org", "WORKSPACE_SMTP_FROM": "sender@example.org",
+        "WORKSPACE_SMTP_USERNAME": "sender@example.org", "WORKSPACE_SMTP_PASSWORD": "fixture",
+    }
     bob.cookies.clear()
-    checked(bob.post(register, json=credentials), 403)
-    checked(bob.post(register, headers=proxy, json={**credentials, "password": "short"}), 422)
-    checked(bob.post(register, headers=proxy, json=credentials), 204)
-    nonce = checked(bob.get("/api/access"))["workspace_session"]
-    bob.headers["X-Workspace-Session"] = nonce
-    assert checked(bob.get("/api/portfolio"))["holdings"] == []
-    checked(bob.post(register, headers=proxy, json=credentials), 409)
-    checked(bob.post("/api/logout"), 204)
-    checked(bob.post(native_login, headers=proxy, json={**credentials, "password": "invalid"}), 401)
-    checked(bob.post(native_login, headers=proxy, json={**credentials, "username": "new.user"}), 204)
-    assert checked(bob.get("/api/access"))["workspace_session"] != nonce
-    with patch.dict(os.environ, {"WORKSPACE_RESERVED_USERS": "reserve.me"}):
-        checked(bob.post(register, headers=proxy, json={**credentials, "username": "reserve.me"}), 409)
-    for _ in range(2):
-        checked(bob.post(register, headers=proxy, json=credentials), 409)
-    checked(bob.post(register, headers=proxy, json=credentials), 429)
+    checked(bob.post(register, json={**credentials, "code": "012345"}), 403)
+    checked(bob.post(register, headers=proxy, json={"username": "new.user", "password": credentials["password"]}), 422)
+    checked(bob.post(register, headers=proxy, json={**credentials, "code": "012345"}), 422)
+    checked(bob.post(send_code, headers=proxy, json={"email": "no-address"}), 422)
+    checked(bob.post(send_code, headers=proxy, json=credentials), 503)
+    with patch.dict(os.environ, smtp_config), patch("services.workspace_accounts.send_verification_code") as mail:
+        mail.side_effect = HTTPException(503, "fixture failure")
+        checked(bob.post(send_code, headers=proxy, json=credentials), 503)
+        mail.side_effect = None
+        checked(bob.post(send_code, headers=proxy, json=credentials), 204)
+        assert mail.call_args.args[1] == address
+        code = mail.call_args.args[2]
+        wrong = "012345" if code != "012345" else "012346"
+        checked(bob.post(send_code, headers=proxy, json=credentials), 429)
+        checked(bob.post(register, headers=proxy, json={**credentials, "password": "short", "code": code}), 422)
+        checked(bob.post(register, headers=proxy, json={**credentials, "code": wrong}), 422)
+        with engine.connect() as conn:
+            assert conn.scalar(text("SELECT attempts FROM workspace_auth.email_codes")) == 1
+        checked(bob.post(register, headers=proxy, json={**credentials, "code": code}), 204)
+        nonce = checked(bob.get("/api/access"))["workspace_session"]
+        bob.headers["X-Workspace-Session"] = nonce
+        assert checked(bob.get("/api/portfolio"))["holdings"] == []
+        checked(bob.post(register, headers=proxy, json={**credentials, "code": code}), 422)
+        checked(bob.post(send_code, headers=proxy, json=credentials), 204)
+        assert mail.call_count == 2
+        checked(bob.post("/api/logout"), 204)
+        checked(bob.post(native_login, headers=proxy, json={**credentials, "password": "invalid"}), 401)
+        checked(bob.post(native_login, headers=proxy, json={**credentials, "email": address}), 204)
+        assert checked(bob.get("/api/access"))["workspace_session"] != nonce
+
+        for email, failure in (("expired@example.org", "expired"), ("locked@example.org", "locked")):
+            checked(bob.post(send_code, headers=proxy, json={"email": email}), 204)
+            code = mail.call_args.args[2]
+            if failure == "expired":
+                with engine.begin() as conn:
+                    conn.execute(text("UPDATE workspace_auth.email_codes SET issued_at = issued_at - :ttl"), {"ttl": CODE_TTL})
+            else:
+                wrong = "012345" if code != "012345" else "012346"
+                for _ in range(CODE_ATTEMPTS):
+                    checked(bob.post(register, headers=proxy, json={**credentials, "email": email, "code": wrong}), 422)
+            checked(bob.post(register, headers=proxy, json={**credentials, "email": email, "code": code}), 422)
+
+        email = "race@example.org"
+        checked(bob.post(send_code, headers=proxy, json={"email": email}), 204)
+        code = mail.call_args.args[2]
+
+        def submit_once(_):
+            client = TestClient(app, base_url=BASE)
+            try:
+                return client.post(register, headers=proxy, json={**credentials, "email": email, "code": code}).status_code
+            finally:
+                client.close()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            assert sorted(pool.map(submit_once, range(2))) == [204, 422]
+
+    with engine.begin() as conn:
+        identity = "a" * 64
+        initialize_workspace(identity, conn)
+        conn.execute(text("""
+            INSERT INTO workspace_auth.accounts (username, identity, salt, password_hash)
+            VALUES ('legacy.user', :identity, :salt, :hash)
+        """), {"identity": identity, "salt": b"x" * 16, "hash": digest(credentials["password"], b"x" * 16)})
+    checked(bob.post(native_login, headers=proxy, json={
+        "username": "Legacy.User", "password": credentials["password"],
+    }), 204)
     bob.close()
-print("PASS isolated workspaces and MCP bearer scopes, account registration, login and throttling")
+print("PASS isolated workspaces, email signup and login, code expiry/attempts/race, legacy accounts and MCP scopes")

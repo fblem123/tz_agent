@@ -46,10 +46,11 @@ def check_contract(paths):
         raise RuntimeError("Missing workspace API routes: " + ", ".join(missing))
 
 
-def check(base, path, method="GET", accept_encoding="identity"):
-    request = Request(base + path, method=method, headers={
-        "Cache-Control": "no-cache", "Accept-Encoding": accept_encoding,
-    })
+def check(base, path, method="GET", accept_encoding="identity", data=None):
+    headers = {"Cache-Control": "no-cache", "Accept-Encoding": accept_encoding}
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    request = Request(base + path, method=method, headers=headers, data=data)
     try:
         response = urlopen(request, timeout=8)
     except HTTPError as error:
@@ -103,6 +104,8 @@ def main():
     assert status == 401 and "Basic" in headers["WWW-Authenticate"]
     status, _, _ = check(base, "/internal/workspace-login")
     assert status == 404
+    status, headers, _ = check(base, "/login/register/code", "POST", data=b"{}")
+    assert status == 422 and headers["Cache-Control"] == "no-store"
     status, _, _ = check(base, "/mcp/portfolio?operation=top_weights")
     assert status == 401
     print(f"Verified {len(current)} current and {len(previous)} previous asset references, public navigation, and private APIs.")
