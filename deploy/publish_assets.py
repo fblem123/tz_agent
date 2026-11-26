@@ -31,7 +31,8 @@ def publish(destination, content):
 
 
 def main():
-    root, source, previous, current = map(Path, sys.argv[1:])
+    domain = sys.argv[1]
+    root, source, previous, current = map(Path, sys.argv[2:])
     available = {path.name: path for path in source.iterdir() if path.is_file() and not path.is_symlink()}
     expected = asset_names(current.read_text())
     if not expected or not expected.issubset(available):
@@ -44,7 +45,7 @@ def main():
         target = root / "assets" / name
         if target.exists():
             continue
-        with urlopen(f"https://tzagent.online/assets/{name}", timeout=10) as response:
+        with urlopen(f"{domain}/assets/{name}", timeout=10) as response:
             content = response.read(16 * 1024 * 1024 + 1)
             if not content or len(content) > 16 * 1024 * 1024 or response.headers.get_content_type() == "text/html":
                 raise RuntimeError(f"Could not seed previous asset: {name}")

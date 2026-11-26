@@ -17,7 +17,6 @@ gateway=tz_agent-gateway-1
 network=tz_agent_default
 config=/opt/projects/tz_agent/Caddyfile
 domain=https://agentzc.online
-legacy_domain=https://tzagent.online
 release_root=/etc/tzagent/releases
 mkdir -p "$release_root"
 exec 9>"$release_root/release.lock"
@@ -35,7 +34,7 @@ published=0
 
 cleanup() {
   local status=$?
-  if (( status != 0 && switched )); then
+  if (( status != 0 && switched && ! published )); then
     if ! (
       cat "$release/Caddyfile.before" > "$config" &&
         docker exec "$gateway" caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
@@ -104,7 +103,7 @@ asset_root="$asset_volume/tzagent-release-assets"
 install -d -m 0755 "$asset_root" "$asset_root/assets"
 mkdir "$scratch/assets"
 docker cp "$web:/usr/share/nginx/html/assets/." "$scratch/assets"
-python3 "$scratch/deploy/publish_assets.py" "$asset_root" "$scratch/assets" "$scratch/previous.html" "$scratch/new-entries.html"
+python3 "$scratch/deploy/publish_assets.py" "$domain" "$asset_root" "$scratch/assets" "$scratch/previous.html" "$scratch/new-entries.html"
 python3 - "$scratch" <<'PY'
 import json
 import sys
@@ -140,9 +139,22 @@ cmp -s "$config" "$release/Caddyfile.before" || { echo "Gateway configuration ch
 switched=1
 cat "$release/Caddyfile.next" >"$config"
 docker exec "$gateway" caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile >"$release/caddy-reload.log" 2>&1
-for public_domain in "$domain" "$legacy_domain"; do
-  python3 "$scratch/deploy/verify_release.py" "$public_domain" "$id" "$scratch/previous.html" "$scratch/new-cover.html" "$scratch/new.html" "$scratch/assets"
-done
-published=1
+python3 "$scratch/deploy/verify_release.py" "$domain" "$id" "$scratch/previous.html" "$scratch/new-cover.html" "$scratch/new.html" "$scratch/assets"
 printf '%s\n' "$id" > "$release/active"
-printf 'Released %s. Previous upstreams kept available. Release files: %s\n' "$id" "$release"
+published=1
+
+# Keep old containers available for manual rollback without keeping their database pools open.
+running=$(docker ps --filter "network=$network" --format '{{.Names}}')
+retired=()
+while IFS= read -r name; do
+  if [[ $name =~ ^tzagent-(api|web)-[0-9a-f]{10}-[0-9]{8}T[0-9]{6}Z$ && $name != "$api" && $name != "$web" ]]; then
+    retired+=("$name")
+  fi
+done <<< "$running"
+if (( ${#retired[@]} )); then
+  if ! docker stop "${retired[@]}" >"$release/retired-containers.log" 2>&1; then
+    echo "Release $id is live, but some old containers could not be stopped. See $release/retired-containers.log." >&2
+    exit 1
+  fi
+fi
+printf 'Released %s. Previous upstreams stopped and retained for rollback. Release files: %s\n' "$id" "$release"
