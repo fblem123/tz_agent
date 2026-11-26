@@ -15,6 +15,8 @@ from database import SessionLocal
 from main import app
 from models import Holding
 from services import assistant_portfolio
+from services.assistant_model import ModelAdapter, ModelConfig
+from services.model_transport import ModelError
 
 class Provider(BaseHTTPRequestHandler):
     def log_message(self, *_):
@@ -97,3 +99,28 @@ with patch.object(assistant_portfolio, "fetch_stocks", stock), patch.object(assi
         assert events(client, "top_weights")["error"]["code"] == "request_timeout"
 server.shutdown()
 print("assistant integration checks passed")
+
+
+async def check_deepseek_json_output():
+    adapter = ModelAdapter(ModelConfig(
+        "https://api.deepseek.com/chat/completions", "deepseek-v4-pro", "fixture-token", 10, 0, 1,
+    ), None)
+    valid = '{"operation":"top_weights","limit":5,"explanation_focus":"answer"}'
+    with patch.object(adapter, "post_json", new_callable=AsyncMock) as post:
+        post.return_value = {"choices": [{"finish_reason": "stop", "message": {"content": valid}}]}
+        assert (await adapter.intent("我的前五个仓位")).limit == 5
+        request, _ = post.call_args.args
+        assert request["response_format"] == {"type": "json_object"}
+        assert request["thinking"] == {"type": "disabled"}
+        assert "Example JSON" in request["messages"][0]["content"]
+        for reason, content in (("stop", " "), ("length", valid), ("stop", valid.replace("5", "50"))):
+            post.return_value = {"choices": [{"finish_reason": reason, "message": {"content": content}}]}
+            try:
+                await adapter.intent("fixture")
+            except ModelError:
+                continue
+            raise AssertionError("Invalid or truncated DeepSeek content passed validation")
+
+
+asyncio.run(check_deepseek_json_output())
+print("DeepSeek JSON output checks passed")

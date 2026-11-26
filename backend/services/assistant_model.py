@@ -1,5 +1,6 @@
-"""Bounded adapter for a configured JSON-schema Chat Completions endpoint."""
+"""Bounded Chat Completions adapter with server-side schema validation."""
 import asyncio
+import json
 import os
 from dataclasses import dataclass
 from urllib.parse import urlsplit
@@ -56,6 +57,7 @@ class ModelAdapter:
         self.kind = kind
         self.config = config
         self.http = http
+        self.deepseek = urlsplit(config.url).hostname == "api.deepseek.com"
         self.slots = asyncio.Semaphore(config.concurrency)
 
     async def intent(self, question: str) -> QueryIntent:
@@ -74,10 +76,24 @@ class ModelAdapter:
                 "json_schema": {"name": schema_name, "strict": True, "schema": schema.model_json_schema()},
             },
         }
+        if self.deepseek:
+            payload["response_format"] = {"type": "json_object"}
+            payload["thinking"] = {"type": "disabled"}
+            expected = json.dumps(schema.model_json_schema(), ensure_ascii=False, separators=(",", ":"))
+            system = payload["messages"][0]
+            system["content"] += (
+                '\nReturn one JSON object matching this JSON Schema: ' + expected
+            )
+            if schema is QueryIntent:
+                system["content"] += (
+                    '\nExample JSON: {"operation":"top_weights","limit":5,"explanation_focus":"answer"}'
+                )
         response = await self.post_json(payload, 65536)
         try:
-            message = response["choices"][0]["message"]["content"]
-            return schema.model_validate_json(message)
+            choice = response["choices"][0]
+            if not isinstance(choice, dict) or choice.get("finish_reason") == "length":
+                raise ModelError()
+            return schema.model_validate_json(choice["message"]["content"])
         except (ValueError, TypeError, IndexError, KeyError):
             raise ModelError() from None
 
