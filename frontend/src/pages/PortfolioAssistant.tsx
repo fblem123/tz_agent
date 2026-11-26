@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Alert, Button, Form, Input, Space, Table, Typography } from 'antd'
+import { ArrowUpOutlined, CommentOutlined, HistoryOutlined, PlusOutlined, StopOutlined } from '@ant-design/icons'
 import type { TableColumnsType } from 'antd'
 import { useWorkspace } from '../context/WorkspaceContext'
-import { workspaceHeaders } from '../api/client'
+import { createUuid, workspaceHeaders } from '../api/client'
 import McpAccess from '../components/McpAccess'
 
 const suggestions = ['我当前占比最高的五个持仓是什么？', '哪些持仓没有最新行情？', '按行业汇总我的仓位。']
@@ -12,7 +13,7 @@ const quoteLabels = { available: '可用', missing: '缺失', stale: '过旧' }
 type MissingField = keyof typeof fieldLabels
 type QuoteStatus = keyof typeof quoteLabels
 type Operation = 'top_weights' | 'missing_quotes' | 'industry_summary'
-type Pending = '' | 'status' | 'login' | 'query'
+type Pending = '' | 'status' | 'login' | 'query' | 'history'
 
 interface AssistantConfig {
   model_configured: boolean
@@ -45,6 +46,7 @@ type ResultRow = HoldingRow | IndustryRow
 
 interface QueryResult {
   message: string
+  turn_id?: number
   explanation?: string
   operation?: Operation
   rows: ResultRow[]
@@ -55,13 +57,25 @@ interface QueryResult {
   quote_coverage?: { source: string; oldest: string | null; newest: string | null }[]
 }
 
+interface Conversation {
+  id: string
+  title: string
+  updated_at: string
+}
+
+interface Turn {
+  id: number
+  question: string
+  result: QueryResult
+}
+
 class AssistantHttpError extends Error {
   constructor(message: string, readonly status: number) {
     super(message)
   }
 }
 
-async function request(path: 'status' | 'session' | 'query', options: RequestInit) {
+async function request(path: string, options: RequestInit) {
   const headers = new Headers(options.headers)
   for (const [name, value] of Object.entries(workspaceHeaders() ?? {})) headers.set(name, value)
   const response = await fetch('/api/assistant/' + path, { ...options, headers })
@@ -73,7 +87,7 @@ async function request(path: 'status' | 'session' | 'query', options: RequestIni
   return response
 }
 
-function post(data: { access_token: string } | { question: string }, signal: AbortSignal): RequestInit {
+function post(data: { access_token: string } | { question: string; conversation_id: string }, signal: AbortSignal): RequestInit {
   return { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data), signal }
 }
 
@@ -120,7 +134,13 @@ export default function PortfolioAssistant() {
   const [token, setToken] = useState('')
   const [error, setError] = useState('')
   const [pending, setPending] = useState<Pending>('')
-  const [result, setResult] = useState<QueryResult | null>(null)
+  const [conversations, setConversations] = useState<Conversation[]>([])
+  const [conversationId, setConversationId] = useState<string | null>(null)
+  const [turns, setTurns] = useState<Turn[]>([])
+  const [pendingQuestion, setPendingQuestion] = useState('')
+  const [historyOpen, setHistoryOpen] = useState(() => window.matchMedia('(min-width: 1000px)').matches)
+  const scroll = useRef<HTMLDivElement>(null)
+  const input = useRef<React.ElementRef<typeof Input.TextArea>>(null)
   const active = useRef<AbortController | null>(null)
 
   const run = useCallback(async (task: (signal: AbortSignal) => Promise<void>, label: Exclude<Pending, ''>) => {
@@ -146,10 +166,16 @@ export default function PortfolioAssistant() {
     }
   }, [])
 
+  const refreshHistory = useCallback(async (signal: AbortSignal) => {
+    const history: Conversation[] = await (await request('conversations', { signal, cache: 'no-store' })).json()
+    if (!signal.aborted) setConversations(history)
+  }, [])
+
   const load = useCallback(async (signal: AbortSignal) => {
     const current: AssistantConfig = await (await request('status', { signal })).json()
     setConfig(current)
-  }, [])
+    if (current.authenticated) await refreshHistory(signal)
+  }, [refreshHistory])
 
   useEffect(() => {
     void run(load, 'status')
@@ -164,15 +190,56 @@ export default function PortfolioAssistant() {
       const current: AssistantConfig = await (await request('status', { signal })).json()
       setConfig(current)
       if (!current.authenticated) throw new Error('浏览器未保存会话，请检查 HTTPS 和 Cookie 设置。')
+      await refreshHistory(signal)
     }, 'login')
   }
 
+  useEffect(() => {
+    if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
+  }, [turns, pendingQuestion])
+
+  function newConversation() {
+    active.current?.abort()
+    setConversationId(null)
+    setTurns([])
+    setQuestion('')
+    setPendingQuestion('')
+    setError('')
+    if (window.matchMedia('(max-width: 999px)').matches) setHistoryOpen(false)
+    input.current?.focus()
+  }
+
+  function openConversation(id: string) {
+    if (window.matchMedia('(max-width: 999px)').matches) setHistoryOpen(false)
+    if (conversationId === id) return
+    setConversationId(id)
+    setTurns([])
+    setQuestion('')
+    setPendingQuestion('')
+    void run(async (signal) => {
+      const saved: Turn[] = await (await request('conversations/' + id, { signal, cache: 'no-store' })).json()
+      if (!signal.aborted) setTurns(saved)
+    }, 'history')
+  }
+
   function query(text: string) {
-    if (!text.trim()) return
-    setQuestion(text)
-    setResult(null)
-    run(async (signal) => {
-      await readEvents(await request('query', post({ question: text }, signal)), setResult)
+    const submitted = text.trim()
+    if (!submitted || active.current) return
+    const id = conversationId ?? createUuid()
+    setConversationId(id)
+    setQuestion('')
+    setPendingQuestion(submitted)
+    void run(async (signal) => {
+      try {
+        await readEvents(await request('query', post({ question: submitted, conversation_id: id }, signal)), (result) => {
+          if (signal.aborted) return
+          setTurns((previous) => [...previous, { id: result.turn_id ?? -(previous.length + 1), question: submitted, result }])
+          setPendingQuestion('')
+        })
+        await refreshHistory(signal)
+      } finally {
+        if (!signal.aborted) setPendingQuestion('')
+      }
     }, 'query')
   }
 
@@ -199,66 +266,124 @@ export default function PortfolioAssistant() {
     ],
   }
 
+  const renderAnswer = (result: QueryResult) => (
+    <Space direction="vertical" size={8} style={{ width: '100%' }}>
+      <Typography.Text>{result.message}</Typography.Text>
+      {result.explanation && <Typography.Text>{result.explanation}</Typography.Text>}
+      {result.valuation_basis && <Typography.Text type="secondary">{result.valuation_basis}</Typography.Text>}
+      {result.as_of && (
+        <Typography.Text type="secondary">
+          查询于 {new Date(result.as_of).toLocaleString('zh-CN')}。
+          {(Object.keys(fieldLabels) as MissingField[])
+            .filter((field) => result.missing_field_counts?.[field] != null)
+            .map((field) => `${fieldLabels[field]}缺失 ${result.missing_field_counts?.[field]} 项`).join('，')}
+        </Typography.Text>
+      )}
+      {result.quote_coverage?.map(({ source, oldest, newest }) => (
+        <Typography.Text type="secondary" key={source}>
+          {source} · {oldest ? (oldest === newest ? newest : `${oldest} 至 ${newest}`) : '无可用时间'}
+        </Typography.Text>
+      ))}
+      {result.operation && (
+        <Table size="small" pagination={false} scroll={{ x: 'max-content' }}
+          rowKey={(row) => 'id' in row ? row.id : JSON.stringify(row.industry)}
+          columns={columns[result.operation]} dataSource={result.rows} />
+      )}
+      {result.matched_count != null && result.matched_count > result.rows.length && (
+        <Typography.Text type="secondary">共 {result.matched_count} 项，已显示 {result.rows.length} 项。</Typography.Text>
+      )}
+    </Space>
+  )
+
+  const ready = config?.model_configured && config.authenticated
+  const title = conversations.find(({ id }) => id === conversationId)?.title ?? turns[0]?.question ?? '新对话'
+
   return (
-    <section className="surface-card assistant-page" aria-label="AI小助手">
-      <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-        {config?.mcp_enabled && <McpAccess />}
-        {pending === 'status' && <Typography.Text>正在检查配置…</Typography.Text>}
-        {config && (!config.model_configured || !config.session_configured) && (
-          <Alert type="warning" showIcon message="助手尚未配置"
-            description="请联系管理员配置已授权的模型服务地址、模型名、API 凭据及账本所有者访问令牌。" />
-        )}
-        {config?.model_configured && config.session_configured && !config.authenticated && (
-          <Form onFinish={login}>
-            <Space.Compact style={{ width: '100%' }}>
-              <Input.Password aria-label="账本所有者访问令牌" placeholder="账本所有者访问令牌" value={token}
-                autoComplete="off" maxLength={256} onChange={(event) => setToken(event.target.value)} />
-              <Button htmlType="submit" type="primary" disabled={token.length < 32} loading={pending === 'login'}>登录</Button>
-            </Space.Compact>
-          </Form>
-        )}
-        {config?.model_configured && config.authenticated && <>
-          <Space wrap>
-            {suggestions.map((text) => <Button key={text} disabled={!!pending} onClick={() => query(text)}>{text}</Button>)}
-          </Space>
-          <Form onFinish={() => query(question)}>
-            <Space.Compact style={{ width: '100%' }}>
-              <Input aria-label="持仓问题" placeholder="输入持仓问题" value={question} maxLength={1000}
-                disabled={!!pending} onChange={(event) => setQuestion(event.target.value)} />
-              <Button htmlType="submit" type="primary" disabled={!!pending || !question.trim()}>查询</Button>
-            </Space.Compact>
-          </Form>
-          {pending === 'query' && <Space>正在理解问题并查询持仓…<Button onClick={() => active.current?.abort()}>取消</Button></Space>}
-        </>}
-        {error && <Alert type="error" showIcon message={error}
-          action={!config && <Button onClick={() => void run(load, 'status')}>重试</Button>} />}
-        {result && <>
-          <Typography.Text>{result.message}</Typography.Text>
-          {result.explanation && <Typography.Text>{result.explanation}</Typography.Text>}
-          {result.valuation_basis && <Typography.Text type="secondary">{result.valuation_basis}</Typography.Text>}
-          {result.as_of && (
-            <Typography.Text type="secondary">
-              查询于 {new Date(result.as_of).toLocaleString('zh-CN')}。
-              {(Object.keys(fieldLabels) as MissingField[])
-                .filter((field) => result.missing_field_counts?.[field] != null)
-                .map((field) => `${fieldLabels[field]}缺失 ${result.missing_field_counts?.[field]} 项`).join('，')}
-            </Typography.Text>
-          )}
-          {result.quote_coverage?.map(({ source, oldest, newest }) => (
-            <Typography.Text type="secondary" key={source}>
-              {source} · {oldest ? (oldest === newest ? newest : `${oldest} 至 ${newest}`) : '无可用时间'}
-            </Typography.Text>
-          ))}
-          {result.operation && (
-            <Table size="small" pagination={false} scroll={{ x: 'max-content' }}
-              rowKey={(row) => 'id' in row ? row.id : JSON.stringify(row.industry)}
-              columns={columns[result.operation]} dataSource={result.rows} />
-          )}
-          {result.matched_count != null && result.matched_count > result.rows.length && (
-            <Typography.Text type="secondary">共 {result.matched_count} 项，已显示 {result.rows.length} 项。</Typography.Text>
-          )}
-        </>}
-      </Space>
+    <section className="assistant-chat" data-history-open={historyOpen} aria-label="AI小助手">
+      {config?.authenticated && <>
+        {historyOpen && <button type="button" className="assistant-history-scrim" aria-label="关闭对话历史"
+          onClick={() => setHistoryOpen(false)} />}
+        <aside className="assistant-history" id="assistant-history" aria-label="对话历史">
+          <Button block icon={<PlusOutlined />} onClick={newConversation}>新对话</Button>
+          <div className="assistant-history-heading">历史对话</div>
+          <nav className="assistant-history-list" aria-label="历史会话">
+            {conversations.length === 0 && <p>暂无历史对话</p>}
+            {conversations.map(({ id, title }) => (
+              <button key={id} type="button" title={title}
+                aria-current={id === conversationId ? 'true' : undefined} onClick={() => openConversation(id)}>
+                <CommentOutlined /><span>{title}</span>
+              </button>
+            ))}
+          </nav>
+        </aside>
+      </>}
+      <div className="assistant-thread">
+        <header className="assistant-thread-header">
+          {config?.authenticated && <Button type="text" icon={<HistoryOutlined />} aria-label="切换对话历史"
+            aria-expanded={historyOpen} aria-controls="assistant-history" onClick={() => setHistoryOpen(!historyOpen)} />}
+          <h2>{title}</h2>
+          {config?.mcp_enabled && <McpAccess />}
+        </header>
+        <div className="assistant-scroll" ref={scroll}>
+          <div className="assistant-stream">
+            {pending === 'status' && <Typography.Text>正在检查配置…</Typography.Text>}
+            {config && (!config.model_configured || !config.session_configured) &&
+              <Alert type="warning" showIcon message="助手尚未配置，请联系管理员。" />}
+            {config?.model_configured && config.session_configured && !config.authenticated && (
+              <Form onFinish={login}>
+                <Space.Compact style={{ width: '100%' }}>
+                  <Input.Password aria-label="账本所有者访问令牌" placeholder="账本所有者访问令牌" value={token}
+                    autoComplete="off" maxLength={256} onChange={(event) => setToken(event.target.value)} />
+                  <Button htmlType="submit" type="primary" disabled={token.length < 32} loading={pending === 'login'}>登录</Button>
+                </Space.Compact>
+              </Form>
+            )}
+            {ready && turns.length === 0 && !pendingQuestion && pending !== 'history' && !error && (
+              <div className="assistant-welcome">
+                <div className="assistant-mark" aria-hidden="true"><CommentOutlined /></div>
+                <h3>今天想了解哪个持仓问题？</h3>
+                <p>查询仓位占比、行业分布和行情缺失情况。</p>
+                <div className="assistant-suggestions">
+                  {suggestions.map((text) => <Button key={text} disabled={!!pending} onClick={() => query(text)}>{text}</Button>)}
+                </div>
+              </div>
+            )}
+            {pending === 'history' && <Typography.Text>正在加载历史对话…</Typography.Text>}
+            <div role="log" aria-label="对话消息" className="assistant-messages">
+              {turns.map((turn) => <article key={turn.id} className="assistant-turn">
+                <div className="assistant-question">{turn.question}</div>
+                <div className="assistant-reply">{renderAnswer(turn.result)}</div>
+              </article>)}
+              {pendingQuestion && <article className="assistant-turn">
+                <div className="assistant-question">{pendingQuestion}</div>
+                {pending === 'query' && <div className="assistant-reply">正在查询持仓…</div>}
+              </article>}
+            </div>
+            {error && <Alert type="error" showIcon message={error}
+              action={!config && <Button onClick={() => void run(load, 'status')}>重试</Button>} />}
+          </div>
+        </div>
+        {ready && <Form className="assistant-composer" onFinish={() => query(question)}>
+          <div className="assistant-input">
+            <Input.TextArea ref={input} aria-label="持仓问题" placeholder="输入持仓问题" value={question}
+              maxLength={1000} autoSize={{ minRows: 2, maxRows: 5 }} variant="borderless"
+              onChange={(event) => setQuestion(event.target.value)}
+              onPressEnter={(event) => {
+                if (event.shiftKey || event.nativeEvent.isComposing) return
+                event.preventDefault()
+                query(question)
+              }} />
+            {pending === 'query'
+              ? <Button icon={<StopOutlined />} aria-label="取消查询" onClick={() => {
+                active.current?.abort()
+                setPendingQuestion('')
+              }} />
+              : <Button htmlType="submit" type="primary" icon={<ArrowUpOutlined />} aria-label="发送问题"
+                disabled={!!pending || !question.trim()} />}
+          </div>
+          <span>Enter 发送 · Shift + Enter 换行</span>
+        </Form>}
+      </div>
     </section>
   )
 }

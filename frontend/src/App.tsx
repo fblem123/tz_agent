@@ -218,9 +218,9 @@ export default function App() {
           </header>
 
           {/* 沪深四大核心指数实时脉搏条 */}
-          {access === 'member' && <MarketTickerBar />}
+          {access === 'member' && activeNav.path !== '/portfolio-assistant' && <MarketTickerBar />}
 
-          <main className="app-content">
+          <main className={`app-content${activeNav.path === '/portfolio-assistant' && access === 'member' ? ' app-content-chat' : ''}`}>
             {access === 'member' && logoutError && <Alert type="error" message={logoutError} />}
             {access === 'loading' && <Spin aria-label="正在检查访问权限" />}
             {access === 'guest' && (

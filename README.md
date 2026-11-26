@@ -67,6 +67,7 @@ docker compose up -d --build
 - `GET /api/assistant/status` 返回配置和会话可用性。
 - `POST /api/assistant/session` 接收 JSON `{"access_token":"所有者访问令牌"}`，成功后通过 HttpOnly Cookie 建立会话。
 - `POST /api/assistant/query` 携带该 Cookie，接收 JSON `{"question":"我当前占比最高的五个持仓是什么？"}`，返回 SSE 事件 `status`、`result`、`done` 或终止事件 `error`。客户端可中止 HTTP 请求来取消等待。错误代码包括 `model_unconfigured`、`model_failed` 和 `request_timeout`。
+- 对话页面按工作台保存成功的问答。查询请求可附带 `conversation_id`，历史通过 `GET /api/assistant/conversations` 和 `GET /api/assistant/conversations/{conversation_id}` 读取。每条问题独立识别，历史只用于回看，不随新问题发送给模型。
 - 每次请求最多 1,000 字符、调用 1 次只读工具、读取 200 条持仓并展示 20 条结果，端到端查询限时 45 秒。模型超时、重试和进程内并发独立配置。
 - 股票按可用行情和股数估值，基金按账本登记金额估值。行情超过 96 小时会标为过旧，基金从净值日结束起计算。此口径未使用交易日历，长假期间也适用。占比以可估值金额为分母。
 - 行业汇总读取 `AI_INDUSTRY_MAP_PATH` 指向的 JSON 对象，键格式为 `stock:sh600036` 或 `fund:000001`，值为部署者提供的行业名称。Docker 部署需把映射文件以只读方式挂载到后端容器。缺少映射时归入未分类。基金成分行业敞口暂不支持。

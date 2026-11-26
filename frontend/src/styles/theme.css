@@ -667,14 +667,143 @@ body {
   font-size: 12.5px;
 }
 
-.assistant-page {
-  width: 100%;
-  max-width: 1000px;
-  margin-inline: auto;
+.app-content.app-content-chat {
+  max-width: none;
+  margin: 0;
+  padding: 0;
 }
 
-.assistant-page .ant-space-item {
+.assistant-chat {
+  position: relative;
+  display: flex;
+  height: calc(100dvh - 56px);
+  min-height: 480px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  overflow: hidden;
+}
+
+.assistant-history {
+  display: none;
+  width: 232px;
+  flex: 0 0 232px;
+  flex-direction: column;
+  gap: 16px;
+  padding: 18px 14px;
+  background: var(--bg-elevated);
+  border-inline-end: 1px solid var(--border-subtle);
+}
+
+.assistant-chat[data-history-open='true'] .assistant-history { display: flex; }
+.assistant-history-heading { font-size: 12px; font-weight: 600; color: var(--text-secondary); }
+.assistant-history-list { overflow-y: auto; min-height: 0; }
+.assistant-history-list p { margin: 4px; font-size: 13px; color: var(--text-secondary); }
+
+.assistant-history-list button {
+  width: 100%;
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  border: 0;
+  padding: 9px 8px;
+  margin-bottom: 3px;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.assistant-history-list button span:not(.anticon) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.assistant-history-list button:hover { background: var(--bg-hover); }
+.assistant-history-list button[aria-current] { background: var(--brand-soft); color: var(--brand-primary); }
+.assistant-history-scrim { display: none; }
+
+.assistant-thread { display: flex; flex: 1; min-width: 0; flex-direction: column; }
+.assistant-thread-header {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  min-height: 58px;
+  padding: 10px 22px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.assistant-thread-header h2 {
+  flex: 1;
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 15px;
+  margin: 0;
+}
+.assistant-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+.assistant-stream {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 100%;
+  max-width: 880px;
+  margin-inline: auto;
+  padding: 25px clamp(14px, 3vw, 32px);
+}
+.assistant-welcome { margin-block: auto; padding: 20px 0; text-align: center; }
+.assistant-welcome h3 { font-size: clamp(19px, 3vw, 30px); margin: 16px 0 6px; }
+.assistant-welcome p { margin: 0 0 24px; color: var(--text-secondary); }
+.assistant-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 16px;
+  background: var(--brand-soft);
+  color: var(--brand-primary);
+  font-size: 24px;
+}
+.assistant-suggestions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.assistant-suggestions button { height: auto; min-height: 34px; white-space: normal; }
+.assistant-messages, .assistant-turn { display: grid; gap: 16px; min-width: 0; }
+.assistant-turn { margin-bottom: 10px; }
+.assistant-question {
+  justify-self: end;
+  max-width: 88%;
+  padding: 9px 14px;
+  border-radius: 16px 16px 4px 16px;
+  background: var(--brand-soft);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.assistant-reply { min-width: 0; border-inline-start: 2px solid var(--brand-primary); padding: 4px 0 4px 14px; }
+.assistant-reply .ant-space-item { min-width: 0; }
+.assistant-composer { width: 100%; max-width: 880px; margin-inline: auto; padding: 10px clamp(14px, 3vw, 32px) 16px; }
+.assistant-input {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+  padding: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+}
+.assistant-input:focus-within { border-color: var(--brand-primary); }
+.assistant-composer > span { display: block; margin-top: 6px; font-size: 11px; text-align: right; color: var(--text-secondary); }
+
+@media (max-width: 999px) {
+  .assistant-history { position: absolute; inset: 0 auto 0 0; z-index: 2; width: min(252px, 85%); }
+  .assistant-chat[data-history-open='true'] .assistant-history-scrim {
+    display: block;
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    border: 0;
+    background: rgba(15, 23, 42, .35);
+  }
+}
+
+@media (max-width: 640px) {
+  .assistant-chat { height: calc(100dvh - 64px); }
+  .assistant-thread-header { padding-inline: 10px; }
 }
 
 @media (max-width: 1080px) {

@@ -34,6 +34,8 @@ WORKSPACE_ROUTES = {
     "/api/transactions/import": {"post"},
     "/api/transactions/{tid}/sync": {"post"},
     "/api/assistant/status": {"get"},
+    "/api/assistant/conversations": {"get"},
+    "/api/assistant/conversations/{conversation_id}": {"get"},
     "/api/assistant/session": {"post"},
     "/api/assistant/query": {"post"},
     "/api/mcp/token": {"post"},

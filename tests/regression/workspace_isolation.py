@@ -45,9 +45,16 @@ def ask(client):
     return response.text
 
 
+# Simulate an older schema without the history table before application startup.
+legacy_schema = "workspace_" + "f" * 48
+with engine.begin() as conn:
+    conn.exec_driver_sql(f"CREATE SCHEMA {legacy_schema}")
+
 with TestClient(app, base_url=BASE) as alice, patch("routers.portfolio.fetch_stocks", AsyncMock(return_value=prices)), \
      patch("routers.watchlist.fetch_stocks", AsyncMock(return_value=prices)), \
      patch("services.assistant_portfolio.fetch_stocks", AsyncMock(return_value=prices)):
+    with engine.connect() as conn:
+        assert conn.scalar(text("SELECT to_regclass(:relation)"), {"relation": f"{legacy_schema}.assistant_turns"})
     checked(alice.get("/api/portfolio"), 403)
     checked(alice.post(login, headers={"X-Tzagent-Workspace-User": "alice"}), 403)
     bob = TestClient(app, base_url=BASE)
@@ -72,6 +79,20 @@ with TestClient(app, base_url=BASE) as alice, patch("routers.portfolio.fetch_sto
     checked(bob.delete(f"/api/strategy/presets/{preset['id']}"), 404)
     checked(bob.delete(f"/api/transactions/{first['id']}"), 404)
     assert "ALICE_ONLY" in ask(alice) and "ALICE_ONLY" not in ask(bob)
+    history = "/api/assistant/conversations"
+    thread = str(uuid4())
+    assert checked(alice.get(history)) == []
+    for question in ("我的持仓排行", "重新查询持仓"):
+        response = alice.post("/api/assistant/query", json={"question": question, "conversation_id": thread})
+        assert response.status_code == 200 and "event: done" in response.text and "turn_id" in response.text
+    assert checked(alice.get(history))[0]["id"] == thread
+    turns = checked(alice.get(f"{history}/{thread}"))
+    assert [turn["question"] for turn in turns] == ["我的持仓排行", "重新查询持仓"]
+    assert "ALICE_ONLY" in str(turns)
+    assert checked(bob.get(history)) == []
+    checked(bob.get(f"{history}/{thread}"), 404)
+    checked(TestClient(app, base_url=BASE).get(history), 403)
+
     mcp_query = "/mcp/portfolio?operation=top_weights&limit=2"
     checked(alice.get(mcp_query), 401)
     alice_token = checked(alice.post("/api/mcp/token"))["token"]

@@ -73,6 +73,15 @@ def init_db():
             raise RuntimeError("Workspace isolation requires PostgreSQL")
         from services.workspace_accounts import initialize_accounts
         initialize_accounts()
+        with engine.begin() as conn:
+            conn.execute(text("SELECT pg_advisory_xact_lock(842613905)"))
+            schemas = conn.scalars(text(
+                "SELECT nspname FROM pg_namespace WHERE nspname ~ '^workspace_[0-9a-f]{48}$'"
+            )).all()
+            for schema in schemas:
+                models.AssistantTurn.__table__.create(
+                    conn.execution_options(schema_translate_map={None: schema}), checkfirst=True,
+                )
         return
     from services.asset_types import ASSET_TYPE_VALUES
     from services.transaction_rules import ACTION_CONSTRAINT, ALLOWED_ACTIONS

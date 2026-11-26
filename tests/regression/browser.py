@@ -32,6 +32,7 @@ class Browser(unittest.TestCase):
         self.page.set_default_timeout(5000)
         self.errors, self.requests, self.unexpected = [], [], []
         self.authenticated = True
+        self.conversations = {}
         self.mcp_enabled = False
         self.workspace_guest = False
         self.missing_valuation = False
@@ -121,8 +122,20 @@ class Browser(unittest.TestCase):
         if path == "/api/assistant/session":
             self.authenticated = True
             return route.fulfill(status=204)
+        if path == "/api/assistant/conversations":
+            return route.fulfill(json=[
+                {"id": key, "title": turns[0]["question"], "updated_at": "2026-01-02T00:00:00"}
+                for key, turns in self.conversations.items()
+            ])
+        if path.startswith("/api/assistant/conversations/"):
+            turns = self.conversations.get(path.rsplit("/", 1)[-1])
+            return route.fulfill(json=turns) if turns else route.fulfill(status=404)
         if path == "/api/assistant/query":
-            result = {"rows": [{**STOCK, "value": 1000}], "operation": "top_weights", "message": "回归持仓结果"}
+            request_data = request.post_data_json
+            turns = self.conversations.setdefault(request_data["conversation_id"], [])
+            result = {"rows": [{**STOCK, "value": 1000}], "operation": "top_weights",
+                      "message": "回归持仓结果", "turn_id": len(turns) + 1}
+            turns.append({"id": result["turn_id"], "question": request_data["question"], "result": result})
             return route.fulfill(content_type="text/event-stream",
                                  body=f"event: result\ndata: {json.dumps(result, ensure_ascii=False)}\n\nevent: done\ndata: {{}}\n\n")
         if path == "/api/portfolio/export/csv":
@@ -407,6 +420,26 @@ class Browser(unittest.TestCase):
         self.page.get_by_role("button", name="我当前占比最高的五个持仓是什么？").click()
         expect(self.page.get_by_text("回归持仓结果")).to_be_visible()
         expect(self.page.get_by_text("100%", exact=True)).to_be_visible()
+        self.page.get_by_label("持仓问题").fill("再查一次当前仓位")
+        self.page.get_by_role("button", name="发送问题").click()
+        log = self.page.get_by_role("log", name="对话消息")
+        expect(log.get_by_text("回归持仓结果", exact=True)).to_have_count(2)
+        history = self.page.get_by_role("navigation", name="历史会话")
+        title = "我当前占比最高的五个持仓是什么？"
+        expect(history.get_by_role("button", name=title)).to_be_visible()
+        self.page.get_by_role("button", name="新对话").click()
+        expect(log.get_by_text("回归持仓结果", exact=True)).to_have_count(0)
+        self.page.reload()
+        history.get_by_role("button", name=title).click()
+        expect(log.get_by_text("回归持仓结果", exact=True)).to_have_count(2)
+        self.page.set_viewport_size({"width": 430, "height": 900})
+        self.page.reload()
+        toggle = self.page.get_by_role("button", name="切换对话历史")
+        expect(toggle).to_have_attribute("aria-expanded", "false")
+        toggle.click()
+        history.get_by_role("button", name=title).click()
+        expect(log.get_by_text("回归持仓结果", exact=True)).to_have_count(2)
+        expect(toggle).to_have_attribute("aria-expanded", "false")
 
     def test_ui09_theme_persistence_and_auto_refresh(self):
         self.visit("/portfolio", "持仓总览")

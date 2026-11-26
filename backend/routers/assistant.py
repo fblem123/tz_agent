@@ -6,6 +6,7 @@ import os
 import secrets
 import time
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
@@ -14,6 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.requests import ClientDisconnect
 
 from database import WORKSPACE_ISOLATION, workspace_id
+from services.assistant_history import conversation_turns, list_conversations, save_turn
 from services.model_transport import ModelBudgetError, ModelError
 from services.observability import SSE_EVENTS, mark_owner
 from services.assistant_portfolio import PortfolioError, query_portfolio
@@ -33,6 +35,7 @@ class SessionRequest(BaseModel):
 class Question(BaseModel):
     model_config = ConfigDict(extra="forbid")
     question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+    conversation_id: UUID | None = None
 
 
 async def _body(request: Request, schema):
@@ -133,6 +136,21 @@ def _event(kind, payload):
     return f"event: {kind}\ndata: {json.dumps(payload, ensure_ascii=False, allow_nan=False)}\n\n"
 
 
+@router.get("/conversations")
+def conversations(response: Response, _: str = Depends(owner_dependency)):
+    response.headers["Cache-Control"] = "no-store"
+    return list_conversations()
+
+
+@router.get("/conversations/{conversation_id}")
+def conversation(conversation_id: UUID, response: Response, _: str = Depends(owner_dependency)):
+    response.headers["Cache-Control"] = "no-store"
+    turns = conversation_turns(conversation_id)
+    if not turns:
+        raise HTTPException(404, "未找到此会话。")
+    return turns
+
+
 @router.post("/query", response_class=StreamingResponse, responses={200: {"content": {"text/event-stream": {}}}})
 async def query(request: Request, owner: str = Depends(owner_dependency)):
     body = await _body(request, Question)
@@ -148,6 +166,9 @@ async def query(request: Request, owner: str = Depends(owner_dependency)):
                 intent = await model.intent(body.question)
                 # The only tool dispatch. No model arguments can select a user or execute code.
                 result = await query_portfolio(intent, owner, request.app.state.assistant_industries)
+            if body.conversation_id is not None:
+                turn_id = await asyncio.to_thread(save_turn, body.conversation_id, body.question, result)
+                result = {**result, "turn_id": turn_id}
             yield _event("result", result)
         except asyncio.CancelledError:
             # Starlette cancels the streaming task on an ASGI disconnect.

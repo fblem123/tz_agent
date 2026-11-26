@@ -88,3 +88,13 @@ class TransactionRequest(Base):
     request_id = Column(String(36), primary_key=True)
     fingerprint = Column(String(64), nullable=False)
     response = Column(JSON, nullable=True)
+
+
+class AssistantTurn(Base):
+    __tablename__ = "assistant_turns"
+
+    id = Column(Integer, primary_key=True)
+    conversation_id = Column(String(36), nullable=False, index=True)
+    question = Column(Text, nullable=False)
+    result = Column(JSON, nullable=False)
+    created_at = Column(DateTime, server_default=func.now(), nullable=False)
