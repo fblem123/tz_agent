@@ -22,6 +22,20 @@ mkdir -p "$release_root"
 exec 9>"$release_root/release.lock"
 flock -n 9 || { echo "Another release is active." >&2; exit 1; }
 
+# Count successful releases, including retired versions whose images were removed.
+shopt -s nullglob
+completed=("$release_root"/*/active)
+shopt -u nullglob
+image_version="v$((${#completed[@]} + 1))"
+api_image="tzagent-api:$image_version"
+web_image="tzagent-web:$image_version"
+for image in "$api_image" "$web_image"; do
+  if docker image inspect "$image" >/dev/null 2>&1; then
+    echo "Release image already exists: $image" >&2
+    exit 1
+  fi
+done
+
 revision=$(git rev-parse --verify HEAD)
 id="${revision:0:10}-$(date -u +%Y%m%dT%H%M%SZ)"
 release="$release_root/$id"
@@ -45,6 +59,7 @@ cleanup() {
   fi
   if (( ! published )); then
     docker rm -f "$web" "$api" >/dev/null 2>&1 || true
+    docker image rm "$web_image" "$api_image" >/dev/null 2>&1 || true
   fi
   rm -rf -- "$scratch"
 }
@@ -54,9 +69,9 @@ git archive "$revision" | tar -x -C "$scratch"
 printf '%s\n' "$revision" > "$release/revision"
 cp -p -- "$config" "$release/Caddyfile.before"
 cp "$scratch/deploy/frontend-static.conf" "$release/frontend.conf"
-docker build --label "org.opencontainers.image.revision=$revision" -t "tzagent-api:$id" "$scratch/backend" >"$release/api-build.log" 2>&1 &
+docker build --label "org.opencontainers.image.revision=$revision" -t "$api_image" "$scratch/backend" >"$release/api-build.log" 2>&1 &
 api_build=$!
-docker build --label "org.opencontainers.image.revision=$revision" -t "tzagent-web:$id" "$scratch/frontend" >"$release/web-build.log" 2>&1 &
+docker build --label "org.opencontainers.image.revision=$revision" -t "$web_image" "$scratch/frontend" >"$release/web-build.log" 2>&1 &
 web_build=$!
 build_failed=0
 wait "$api_build" || build_failed=1
@@ -75,9 +90,9 @@ reserved_users=$(awk 'NF && $1 !~ /^#/ {print $1}' /etc/tzagent/caddy-users | pa
 docker run -d --name "$api" --restart unless-stopped --network "$network" --cpus 0.45 --memory 384m \
   --env-file "$backend_env" --env-file "$auth_env" -e "WORKSPACE_ISOLATION=${WORKSPACE_ISOLATION:-false}" \
   -e "WORKSPACE_RESERVED_USERS=$reserved_users" \
-  --mount 'type=volume,source=tzagent_current_backend_data,target=/app/data' "tzagent-api:$id" >/dev/null
+  --mount 'type=volume,source=tzagent_current_backend_data,target=/app/data' "$api_image" >/dev/null
 docker run -d --name "$web" --restart unless-stopped --network "$network" --cpus 0.10 --memory 48m \
-  --mount "type=bind,source=$release/frontend.conf,target=/etc/nginx/conf.d/default.conf,readonly" "tzagent-web:$id" >/dev/null
+  --mount "type=bind,source=$release/frontend.conf,target=/etc/nginx/conf.d/default.conf,readonly" "$web_image" >/dev/null
 ip() {
   docker inspect "$1" --format '{{(index .NetworkSettings.Networks "tz_agent_default").IPAddress}}'
 }
@@ -140,6 +155,7 @@ switched=1
 cat "$release/Caddyfile.next" >"$config"
 docker exec "$gateway" caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile >"$release/caddy-reload.log" 2>&1
 python3 "$scratch/deploy/verify_release.py" "$domain" "$id" "$scratch/previous.html" "$scratch/new-cover.html" "$scratch/new.html" "$scratch/assets"
+printf '%s\n' "$image_version" > "$release/image-version"
 printf '%s\n' "$id" > "$release/active"
 published=1
 
@@ -157,4 +173,4 @@ if (( ${#retired[@]} )); then
     exit 1
   fi
 fi
-printf 'Released %s. Previous upstreams stopped and retained for rollback. Release files: %s\n' "$id" "$release"
+printf 'Released %s (%s). Previous upstreams stopped and retained for rollback. Release files: %s\n' "$id" "$image_version" "$release"
