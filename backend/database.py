@@ -1,3 +1,4 @@
+import asyncio
 import os
 import re
 from contextvars import ContextVar
@@ -53,6 +54,15 @@ def get_db():
         yield db
     finally:
         db.close()
+
+
+async def read_rows(statement):
+    """Materialize workspace rows and release the connection before external I/O."""
+    def fetch():
+        with workspace_session() as db:
+            return db.scalars(statement).all()
+
+    return await asyncio.to_thread(fetch)
 
 
 def init_db():

@@ -3,7 +3,7 @@ import json
 import os
 import re
 import unittest
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -76,6 +76,10 @@ class Browser(unittest.TestCase):
             "/api/watchlist": [STOCK],
             "/api/watchlist/search": [STOCK],
             "/api/watchlist/stock/sh600036/analysis": {**STOCK, "kline": BARS, "score": 75, "position": 70},
+            "/api/strategy/algorithms": {"default": "quality", "algorithms": [
+                {"id": "quality", "label": "综合评分", "description": "综合估值与动量"},
+                {"id": "value", "label": "估值优先", "description": "按估值排序"},
+            ]},
             "/api/strategy/daily": {"date": "2025-01-01", "source": "eastmoney", "recommendations": [STOCK]},
             "/api/strategy/screen": {"total": 1, "source": "eastmoney", "stocks": [STOCK]},
             "/api/strategy/presets": [],
@@ -294,6 +298,15 @@ class Browser(unittest.TestCase):
         with self.page.expect_request("**/api/strategy/screen?*"):
             self.page.get_by_text("低估蓝筹红利", exact=True).click()
         expect(self.page.get_by_text("回归银行")).to_be_visible()
+        self.page.get_by_text("综合评分", exact=True).click()
+        with self.page.expect_request(lambda request: "/api/strategy/screen?" in request.url
+                                      and "algorithm=value" in request.url) as reranked:
+            self.page.locator(".ant-select-item-option-content").get_by_text("估值优先", exact=True).click()
+        self.assertEqual(parse_qs(urlsplit(reranked.value.url).query)["pe_max"], ["15"])
+        expect(self.page.get_by_text("回归银行")).to_be_visible()
+
+    def test_missing_script_returns_404(self):
+        self.assertEqual(self.context.request.get(BASE + "/assets/nonexistent.js").status, 404)
 
     def test_ui05_transactions_sync_and_quick_trade_dialog(self):
         self.visit("/transactions", "交易流水")

@@ -145,7 +145,8 @@ def summarize_valuations(rows):
     }
     comparable = [row for row in rows if row["total_profit"] is not None and row["cost_amount"] is not None]
     basis = total(comparable, "cost_amount")
-    summary["total_profit_rate"] = _rounded(total(comparable, "total_profit") / basis * 100) if basis else None
+    profit = total(comparable, "total_profit")
+    summary["total_profit_rate"] = _rounded(profit / basis * 100) if basis and profit is not None else None
     for kind in AssetType:
         items = [row for row in rows if row["type"] == kind]
         for suffix, field in (("today", "day_profit"), ("total", "total_profit"), ("assets", "current_value")):

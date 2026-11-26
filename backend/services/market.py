@@ -5,6 +5,7 @@ import asyncio
 import json
 import re
 from datetime import date, timedelta
+from math import isfinite
 from typing import Any, Dict, List, Optional
 
 import aiohttp
@@ -31,7 +32,7 @@ def _safe_float(parts: List[str], idx: int, positive_only: bool = True) -> Optio
         if len(parts) <= idx or not parts[idx]:
             return None
         v = float(parts[idx])
-        if positive_only and v <= 0:
+        if not isfinite(v) or (positive_only and v <= 0):
             return None
         return v
     except (TypeError, ValueError):
@@ -49,7 +50,7 @@ def _parse_one(code: str, payload: str) -> Optional[Dict[str, Any]]:
         change_pct = round(change / prev_close * 100, 2) if price and prev_close else 0.0
         total_cap = _safe_float(parts, 45)
         circ_cap = _safe_float(parts, 44)
-        return {
+        quote = {
             "code": code,
             "name": parts[1].strip(),
             "quote_time": parts[30].strip() or None,
@@ -68,7 +69,10 @@ def _parse_one(code: str, payload: str) -> Optional[Dict[str, Any]]:
             "market_cap": total_cap if total_cap is not None else circ_cap,
             "vol_ratio": _safe_float(parts, 49),
         }
-    except Exception:
+        if any(isinstance(value, float) and not isfinite(value) for value in quote.values()):
+            return None
+        return quote
+    except (ValueError, OverflowError):
         return None
 
 
@@ -451,20 +455,8 @@ async def analyze_stock(code: str, days: int = 60) -> Dict:
     }
 
 
-async def get_eastmoney_stocks(
-    pe_max: Optional[float] = None,
-    pb_max: Optional[float] = None,
-    roe_min: Optional[float] = None,
-    change_min: Optional[float] = None,
-    change_max: Optional[float] = None,
-    market_cap_min: Optional[float] = None,
-    market_cap_max: Optional[float] = None,
-    turnover_min: Optional[float] = None,
-    turnover_max: Optional[float] = None,
-    page: int = 1,
-    page_size: int = 200,
-) -> List[Dict]:
-    """东方财富沪深京行情筛选接口（含真实 ROE、量比、主力净流入）"""
+async def get_eastmoney_stocks(*, page: int = 1, page_size: int = 200) -> List[Dict]:
+    """东方财富沪深京行情（含 ROE、量比、主力净流入）。"""
     cache_key = f"em:p{page}:s{page_size}"
     items = _screen_cache.get(cache_key)
     if items is None:
@@ -509,6 +501,10 @@ async def get_eastmoney_stocks(
 
     result = []
     for item in items:
+        if not isinstance(item, dict):
+            continue
+        item = {key: None if isinstance(value, float) and not isfinite(value) else value
+                for key, value in item.items()}
         price = item.get("f2")
         change_pct = item.get("f3")
         volume = item.get("f5")
@@ -534,25 +530,6 @@ async def get_eastmoney_stocks(
         vr_val = round(float(vol_ratio), 2) if isinstance(vol_ratio, (int, float)) and vol_ratio > 0 else None
         cap_yi = round(float(total_cap) / 1e8, 2) if isinstance(total_cap, (int, float)) and total_cap > 0 else 0.0
         inflow_yi = round(float(net_inflow_raw) / 1e8, 2) if isinstance(net_inflow_raw, (int, float)) else None
-
-        if pe_max is not None and (pe_val is None or pe_val > pe_max):
-            continue
-        if pb_max is not None and (pb_val is None or pb_val > pb_max):
-            continue
-        if roe_min is not None and (roe_val is None or roe_val < roe_min):
-            continue
-        if change_min is not None and cp_val < change_min:
-            continue
-        if change_max is not None and cp_val > change_max:
-            continue
-        if market_cap_min is not None and cap_yi < market_cap_min:
-            continue
-        if market_cap_max is not None and cap_yi > market_cap_max:
-            continue
-        if turnover_min is not None and to_val < turnover_min:
-            continue
-        if turnover_max is not None and to_val > turnover_max:
-            continue
 
         result.append({
             "code": normalize_stock_code(code),

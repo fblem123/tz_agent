@@ -149,11 +149,30 @@ for key, value in {
     config = config.replace(key, value)
 Path(target).write_text(config)
 PY
-docker exec -i "$gateway" caddy validate --config - --adapter caddyfile <"$release/Caddyfile.next" >"$release/caddy-validate.log" 2>&1
+gateway_config="$release/Caddyfile.next"
+if [[ -n ${TZAGENT_WRITE_PAUSE_FILE:-} ]]; then
+  gateway_config="$release/Caddyfile.paused"
+  python3 - "$release/Caddyfile.next" "$TZAGENT_WRITE_PAUSE_FILE" "$gateway_config" <<'PYPAUSE'
+from pathlib import Path
+import sys
+source, pause, target = map(Path, sys.argv[1:])
+config = source.read_text()
+anchor = "        @internal path"
+assert config.count(anchor) == 1
+target.write_text(config.replace(anchor, pause.read_text() + "\n" + anchor, 1))
+PYPAUSE
+fi
+docker exec -i "$gateway" caddy validate --config - --adapter caddyfile <"$gateway_config" >"$release/caddy-validate.log" 2>&1
 cmp -s "$config" "$release/Caddyfile.before" || { echo "Gateway configuration changed during release." >&2; exit 1; }
 switched=1
-cat "$release/Caddyfile.next" >"$config"
+cat "$gateway_config" >"$config"
 docker exec "$gateway" caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile >"$release/caddy-reload.log" 2>&1
+if [[ -n ${TZAGENT_WRITE_PAUSE_FILE:-} ]]; then
+  TZAGENT_VERIFY_WRITE_PAUSED=true python3 "$scratch/deploy/verify_release.py" "$domain" "$id" "$scratch/previous.html" "$scratch/new-cover.html" "$scratch/new.html" "$scratch/assets"
+  docker exec -i "$gateway" caddy validate --config - --adapter caddyfile <"$release/Caddyfile.next" >>"$release/caddy-validate.log" 2>&1
+  cat "$release/Caddyfile.next" >"$config"
+  docker exec "$gateway" caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile >>"$release/caddy-reload.log" 2>&1
+fi
 python3 "$scratch/deploy/verify_release.py" "$domain" "$id" "$scratch/previous.html" "$scratch/new-cover.html" "$scratch/new.html" "$scratch/assets"
 printf '%s\n' "$image_version" > "$release/image-version"
 printf '%s\n' "$id" > "$release/active"

@@ -1,23 +1,27 @@
 import csv
 import io
 from datetime import date, datetime
+from math import isfinite
 from typing import Optional
 
 import chardet
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from database import get_db
+from database import get_db, read_rows
 from models import Holding
 from services.asset_types import AssetType
+from services.asset_writes import lock_asset, require_code, write_assets
 from services.codes import normalize_asset_code
 from services.fund import fetch_funds
 from services.market import fetch_stocks
 from services.valuation import load_valuations, summarize_valuations
 
 router = APIRouter(prefix="/api/portfolio", tags=["portfolio"])
+MAX_CSV_BYTES = 10 * 1024 * 1024
 
 
 class HoldingCreate(BaseModel):
@@ -71,49 +75,48 @@ def _parse_date_str(val: Optional[str]) -> Optional[date]:
 
 
 @router.get("")
-async def list_holdings(db: Session = Depends(get_db)):
-    holdings = db.query(Holding).all()
+async def list_holdings():
+    holdings = await read_rows(select(Holding))
     as_of, rows = await load_valuations(holdings, fetch_stocks, fetch_funds)
     return {"as_of": as_of, "holdings": rows, "summary": summarize_valuations(rows)}
 
 
 @router.post("")
 def create_holding(body: HoldingCreate, db: Session = Depends(get_db)):
-    norm_code = normalize_asset_code(body.type, body.code)
-    if not norm_code:
+    if not body.code.strip():
         raise HTTPException(400, "代码不能为空")
-    exists = (
-        db.query(Holding)
-        .filter(Holding.type == body.type, Holding.code.in_([norm_code, body.code.strip()]))
-        .first()
-    )
-    if exists:
-        raise HTTPException(400, "该持仓已存在，请直接编辑现有记录")
-    payload = body.model_dump()
-    payload["code"] = norm_code
-    h = Holding(**payload)
-    db.add(h)
-    db.commit()
+    code = require_code(body.type, body.code)
+    message = "该持仓已存在，请直接编辑现有记录"
+    with write_assets(db, "holdings", 400, message):
+        lock_asset(db, body.type, code)
+        if db.query(Holding).filter_by(type=body.type, code=code).first():
+            raise HTTPException(400, message)
+        h = Holding(**(body.model_dump() | {"code": code}))
+        db.add(h)
     db.refresh(h)
     return h
 
 
 @router.put("/{holding_id}")
 def update_holding(holding_id: int, body: HoldingUpdate, db: Session = Depends(get_db)):
-    h = db.query(Holding).filter(Holding.id == holding_id).first()
-    if not h:
-        raise HTTPException(404, "持仓不存在")
-    if h.type not in {kind.value for kind in AssetType}:
-        raise HTTPException(409, "旧持仓资产类型无效，请核对后再处理。")
-    normalized = normalize_asset_code(h.type, h.code)
-    if (body.type is not None and body.type != h.type) or (
-        body.code is not None and normalize_asset_code(h.type, body.code) != normalized
-    ):
-        raise HTTPException(409, "编辑持仓时不能更换资产类型或代码。")
-    h.code = normalized
-    for k, v in body.model_dump(exclude_unset=True, exclude={"type", "code"}).items():
-        setattr(h, k, v)
-    db.commit()
+    with write_assets(db, "holdings", 409, "规范化后的持仓代码已存在。"):
+        h = db.query(Holding).filter(Holding.id == holding_id).first()
+        if not h:
+            raise HTTPException(404, "持仓不存在")
+        if h.type not in {kind.value for kind in AssetType}:
+            raise HTTPException(409, "旧持仓资产类型无效，请核对后再处理。")
+        normalized = require_code(h.type, h.code)
+        if (body.type is not None and body.type != h.type) or (
+            body.code is not None and require_code(h.type, body.code) != normalized
+        ):
+            raise HTTPException(409, "编辑持仓时不能更换资产类型或代码。")
+        lock_asset(db, h.type, normalized)
+        h = db.query(Holding).filter_by(id=holding_id).populate_existing().with_for_update().first()
+        if not h:
+            raise HTTPException(404, "持仓不存在")
+        h.code = normalized
+        for k, v in body.model_dump(exclude_unset=True, exclude={"type", "code"}).items():
+            setattr(h, k, v)
     db.refresh(h)
     return h
 
@@ -156,75 +159,80 @@ def export_csv(db: Session = Depends(get_db)):
     )
 
 
+def _csv_rows(content: bytes):
+    reader = csv.DictReader(io.StringIO(_decode_csv_bytes(content)), strict=True)
+    try:
+        fields = reader.fieldnames or []
+        if not {"type", "code"}.issubset(fields) or len(fields) != len(set(fields)):
+            raise HTTPException(422, "CSV 表头须包含 type 和 code，且列名不能重复。")
+        for row in reader:
+            yield reader.line_num, row
+    except csv.Error:
+        raise HTTPException(422, f"CSV 第 {reader.reader.line_num} 行的格式无效。") from None
+
+
 @router.post("/import")
-async def import_holdings(file: UploadFile = File(...), db: Session = Depends(get_db)):
-    content = await file.read()
-    text = _decode_csv_bytes(content)
-    reader = csv.DictReader(io.StringIO(text))
+def import_holdings(file: UploadFile = File(...), db: Session = Depends(get_db)):
+    content = file.file.read(MAX_CSV_BYTES + 1)
+    if len(content) > MAX_CSV_BYTES:
+        raise HTTPException(413, "CSV 文件不能超过 10 MiB。")
     added = 0
     updated = 0
 
-    def _num(val: Optional[str]) -> Optional[float]:
-        if val is None or str(val).strip() == "":
+    def number(value: str | None, field: str, line: int) -> float | None:
+        if value is None or not value.strip():
             return None
         try:
-            return float(str(val).strip())
+            parsed = float(value)
+            if isfinite(parsed):
+                return parsed
         except ValueError:
-            return None
+            pass
+        raise HTTPException(422, f"CSV 第 {line} 行的 {field} 必须是有限数值。")
 
-    for row in reader:
+    parsed = []
+    for line, row in _csv_rows(content):
         if not any(str(value or "").strip() for value in row.values()):
             continue
+        if any(value.strip() for value in row.get(None, [])):
+            raise HTTPException(422, f"CSV 第 {line} 行的数据列多于表头。")
         raw_code = (row.get("code") or "").strip()
         try:
             t = AssetType((row.get("type") or "").strip())
         except ValueError:
-            raise HTTPException(422, f"CSV 第 {reader.line_num} 行的资产类型无效，仅支持 stock 或 fund。") from None
+            raise HTTPException(422, f"CSV 第 {line} 行的资产类型无效，仅支持 stock 或 fund。") from None
         if not raw_code:
-            raise HTTPException(422, f"CSV 第 {reader.line_num} 行缺少资产代码。")
-        code = normalize_asset_code(t, raw_code)
-        holding_amount = _num(row.get("holding_amount"))
-        yield_rate = _num(row.get("yield_rate"))
-        shares = _num(row.get("shares"))
-        cost_price = _num(row.get("cost_price"))
-        buy_date = _parse_date_str(row.get("buy_date"))
+            raise HTTPException(422, f"CSV 第 {line} 行缺少资产代码。")
+        code = require_code(t, raw_code, detail=f"CSV 第 {line} 行的资产代码无效或无法确定市场。")
+        holding_amount = number(row.get("holding_amount"), "holding_amount", line)
+        yield_rate = number(row.get("yield_rate"), "yield_rate", line)
+        shares = number(row.get("shares"), "shares", line)
+        cost_price = number(row.get("cost_price"), "cost_price", line)
+        date_text = (row.get("buy_date") or "").strip()
+        buy_date = _parse_date_str(date_text)
+        if date_text and buy_date is None:
+            raise HTTPException(422, f"CSV 第 {line} 行的买入日期无效。")
         name = (row.get("name") or "").strip() or None
+        if len(code) > 20 or len(name or "") > 100:
+            raise HTTPException(422, f"CSV 第 {line} 行的资产代码或名称过长。")
 
-        exists = (
-            db.query(Holding)
-            .filter(Holding.type == t, Holding.code.in_([code, raw_code]))
-            .first()
-        )
-        if exists:
-            exists.code = code
-            if name:
-                exists.name = name
-            if holding_amount is not None:
-                exists.holding_amount = holding_amount
-            if yield_rate is not None:
-                exists.yield_rate = yield_rate
-            if shares is not None:
-                exists.shares = shares
-            if cost_price is not None:
-                exists.cost_price = cost_price
-            if buy_date is not None:
-                exists.buy_date = buy_date
-            updated += 1
-        else:
-            h = Holding(
-                type=t,
-                code=code,
-                name=name,
-                holding_amount=holding_amount,
-                yield_rate=yield_rate,
-                shares=shares,
-                cost_price=cost_price,
-                buy_date=buy_date,
-            )
-            db.add(h)
-            added += 1
-        db.flush()
-    db.commit()
+        parsed.append({"type": t, "code": code, "name": name, "holding_amount": holding_amount,
+                       "yield_rate": yield_rate, "shares": shares, "cost_price": cost_price, "buy_date": buy_date})
+
+    with write_assets(db, "holdings", 409, "CSV 导入与现有持仓冲突，整批已回滚。"):
+        for kind, code in sorted({(row["type"], row["code"]) for row in parsed}):
+            lock_asset(db, kind, code)
+        for row in parsed:
+            exists = db.query(Holding).filter_by(type=row["type"], code=row["code"]).with_for_update().first()
+            if exists:
+                for field, value in row.items():
+                    if field not in {"type", "code"} and value is not None:
+                        setattr(exists, field, value)
+                updated += 1
+            else:
+                db.add(Holding(**row))
+                added += 1
+            db.flush()
     return {"imported": added, "updated": updated}
 
 
@@ -240,14 +248,11 @@ def seed_demo_portfolio(db: Session = Depends(get_db)):
         {"type": "fund", "code": "110011", "name": "易方达优质精选混合", "holding_amount": 32000.0, "yield_rate": 11.40},
     ]
     added = 0
-    for item in samples:
-        exists = (
-            db.query(Holding)
-            .filter(Holding.type == item["type"], Holding.code == item["code"])
-            .first()
-        )
-        if not exists:
-            db.add(Holding(**item))
-            added += 1
-    db.commit()
+    with write_assets(db, "holdings", 409, "示例持仓与现有记录冲突。"):
+        for item in sorted(samples, key=lambda row: (row["type"], row["code"])):
+            code = require_code(item["type"], item["code"])
+            lock_asset(db, item["type"], code)
+            if not db.query(Holding).filter_by(type=item["type"], code=code).first():
+                db.add(Holding(**(item | {"code": code})))
+                added += 1
     return {"added": added}

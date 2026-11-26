@@ -6,15 +6,15 @@ from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP, localcontext
 
 from fastapi import HTTPException
 from pydantic import ValidationError
-from sqlalchemy import func, text
+from sqlalchemy import func
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
-from database import workspace_id
 from models import Holding, Transaction, TransactionRequest
 from services.codes import normalize_asset_code
+from services.asset_writes import is_asset_conflict, lock_asset, require_code
 from services.transaction_rules import TradeAction, TransactionCreate
 
 SHARE_UNIT = Decimal("0.0001")
@@ -70,16 +70,9 @@ def _sell_quantity(body: TransactionCreate):
     return quantity
 
 
-def _lock_asset(db, asset_type, code):
-    if db.get_bind().dialect.name == "postgresql":
-        # Serialize trades even when the first buy has not created a holding row yet.
-        db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:asset, 0))"),
-                   {"asset": f"investment-trade:{workspace_id.get() or 'legacy'}:{asset_type}:{code}"})
-
-
 def _lock_holding(body: TransactionCreate, db: Session):
     norm = body.code
-    _lock_asset(db, body.type, norm)
+    lock_asset(db, body.type, norm)
     aliases = {norm.lower()}
     if body.type == "fund":
         aliases.add(f"{norm.lower()}.of")
@@ -196,7 +189,7 @@ def import_transactions(db: Session, items: list[TransactionCreate], request_id)
         locked_assets = {(trade.type, trade.code) for trade in trades
                          if trade.sync_portfolio or (trade.action == TradeAction.SELL and trade.date == _market_today())}
         for asset_type, code in sorted(locked_assets):
-            _lock_asset(db, asset_type, code)
+            lock_asset(db, asset_type, code)
         return {"transactions": [_write_new_trade(db, trade) for trade in trades]}
 
     return _execute(db, request_id, {"operation": "import", "trades": [
@@ -205,9 +198,7 @@ def import_transactions(db: Session, items: list[TransactionCreate], request_id)
 
 
 def _normalize(body):
-    code = normalize_asset_code(body.type, body.code)
-    if not code:
-        raise HTTPException(400, "证券/基金代码不能为空")
+    code = require_code(body.type, body.code)
     return body.model_copy(update={"code": code, "fee": body.fee or 0, "sync_portfolio": bool(body.sync_portfolio)})
 
 
@@ -271,31 +262,33 @@ def _sync_to_portfolio(body: TransactionCreate, db: Session):
     if body.type == "fund" and body.action == TradeAction.BUY and amt <= 0:
         raise HTTPException(422, "买入金额必须大于 0。")
 
+    if holding is None and body.action == TradeAction.BUY:
+        candidate = Holding(type=body.type, code=norm_code)
+        try:
+            with db.begin_nested():
+                db.add(candidate)
+                db.flush()
+            holding = candidate
+        except IntegrityError as exc:
+            if not is_asset_conflict(exc, "holdings"):
+                raise
+            holding = _lock_holding(body, db)
+            if holding is None:
+                raise
+
     if body.type == "fund":
         if body.action == TradeAction.BUY:
-            if holding:
-                old_amt = float(holding.holding_amount or 0.0)
-                old_rate = float(holding.yield_rate or 0.0)
-                denom = 1.0 + old_rate / 100.0
-                old_cost = old_amt / denom if denom > 1e-4 else old_amt
-                net_add = max(0.0, amt - fee)
-                new_amt = round(old_amt + net_add, 2)
-                new_cost = old_cost + amt
-                holding.holding_amount = new_amt
-                holding.yield_rate = round((new_amt - new_cost) / new_cost * 100.0, 2) if new_cost > 0 else 0.0
-                if body.name:
-                    holding.name = body.name
-            else:
-                net_amt = round(max(0.0, amt - fee), 2)
-                init_rate = round((net_amt - amt) / amt * 100.0, 2) if amt > 0 and fee > 0 else 0.0
-                h = Holding(
-                    type="fund",
-                    code=norm_code,
-                    name=body.name,
-                    holding_amount=net_amt,
-                    yield_rate=init_rate,
-                )
-                db.add(h)
+            old_amt = float(holding.holding_amount or 0.0)
+            old_rate = float(holding.yield_rate or 0.0)
+            denom = 1.0 + old_rate / 100.0
+            old_cost = old_amt / denom if denom > 1e-4 else old_amt
+            net_add = max(0.0, amt - fee)
+            new_amt = round(old_amt + net_add, 2)
+            new_cost = old_cost + amt
+            holding.holding_amount = new_amt
+            holding.yield_rate = round((new_amt - new_cost) / new_cost * 100.0, 2) if new_cost > 0 else 0.0
+            if body.name:
+                holding.name = body.name
         elif body.action == TradeAction.DIVIDEND and holding:
             # 现金分红摊薄持仓成本，提高持有收益率展示准确性
             old_amt = float(holding.holding_amount or 0.0)
@@ -311,29 +304,17 @@ def _sync_to_portfolio(body: TransactionCreate, db: Session):
         if body.action == TradeAction.BUY:
             if not Decimal(str(shares)).is_finite() or round(shares, 4) <= 0:
                 raise HTTPException(422, "买入股数必须大于 0。")
-            if holding:
-                old_shares = float(holding.shares or 0.0)
-                old_cost = float(holding.cost_price or 0.0)
-                new_shares = old_shares + shares
-                total_spend = shares * price + fee if price > 0 else amt + fee
-                new_cost = (old_shares * old_cost + total_spend) / new_shares if new_shares > 0 else price
-                holding.shares = round(new_shares, 4)
-                holding.cost_price = round(new_cost, 4)
-                if old_shares <= 0 or not holding.buy_date:
-                    holding.buy_date = body.date
-                if body.name:
-                    holding.name = body.name
-            else:
-                unit_cost = (shares * price + fee) / shares if (shares > 0 and price > 0) else price
-                h = Holding(
-                    type="stock",
-                    code=norm_code,
-                    name=body.name,
-                    shares=round(shares, 4),
-                    cost_price=round(unit_cost, 4),
-                    buy_date=body.date,
-                )
-                db.add(h)
+            old_shares = float(holding.shares or 0.0)
+            old_cost = float(holding.cost_price or 0.0)
+            new_shares = old_shares + shares
+            total_spend = shares * price + fee if price > 0 else amt + fee
+            new_cost = (old_shares * old_cost + total_spend) / new_shares if new_shares > 0 else price
+            holding.shares = round(new_shares, 4)
+            holding.cost_price = round(new_cost, 4)
+            if old_shares <= 0 or not holding.buy_date:
+                holding.buy_date = body.date
+            if body.name:
+                holding.name = body.name
         elif body.action == TradeAction.DIVIDEND and holding:
             cur_shares = float(holding.shares or 0.0)
             if cur_shares > 0:

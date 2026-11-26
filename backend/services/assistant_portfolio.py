@@ -1,5 +1,4 @@
 """Read-only tools for the application's single-owner portfolio ledger."""
-import asyncio
 import json
 import math
 import os
@@ -8,7 +7,7 @@ from pathlib import Path
 
 from sqlalchemy import select
 
-from database import workspace_id, workspace_session
+from database import read_rows, workspace_id
 from models import Holding
 from services.portfolio_queries import QueryIntent
 from services.fund import fetch_funds
@@ -40,12 +39,6 @@ def load_industries():
         return {}
 
 
-def _holdings():
-    query = select(Holding)
-    with workspace_session() as db:
-        return db.scalars(query.order_by(Holding.id).limit(MAX_HOLDINGS + 1)).all()
-
-
 async def query_portfolio(intent: QueryIntent, owner: str, industries: dict):
     if owner != (workspace_id.get() or "owner"):
         raise PermissionError()
@@ -57,7 +50,7 @@ async def query_portfolio(intent: QueryIntent, owner: str, industries: dict):
 
 
 async def portfolio_snapshot(industries: dict):
-    holdings = await asyncio.to_thread(_holdings)
+    holdings = await read_rows(select(Holding).order_by(Holding.id).limit(MAX_HOLDINGS + 1))
     if len(holdings) > MAX_HOLDINGS:
         raise PortfolioError("持仓超过助手单次可查询的数量上限（200 条）。")
     as_of, rows = await load_valuations(holdings, fetch_stocks, fetch_funds)

@@ -1,13 +1,28 @@
-from sqlalchemy import Column, Integer, String, Float, Date, DateTime, JSON, Text, CheckConstraint
+from sqlalchemy import Column, Integer, String, Float, Date, DateTime, JSON, Text, CheckConstraint, UniqueConstraint
 from sqlalchemy.sql import func
 from database import Base
 from services.asset_types import ASSET_TYPE_VALUES
 from services.transaction_rules import ACTION_CONSTRAINT, ALLOWED_ACTIONS
 
 
+def asset_constraints(table):
+    pg_code = "(type = 'stock' AND code ~ '^(sh|sz|bj)[0-9]{6}$') OR (type = 'fund' AND code ~ '^[0-9]{6}$')"
+    digits = "[0-9]" * 6
+    sqlite_code = (
+        f"(type = 'stock' AND substr(code, 1, 2) IN ('sh','sz','bj') AND substr(code, 3) GLOB '{digits}')"
+        f" OR (type = 'fund' AND code GLOB '{digits}')"
+    )
+    return (
+        CheckConstraint(f"type IN ({ASSET_TYPE_VALUES})", name=f"ck_{table}_asset_type"),
+        CheckConstraint(pg_code, name=f"ck_{table}_canonical_code").ddl_if(dialect="postgresql"),
+        CheckConstraint(sqlite_code, name=f"ck_{table}_canonical_code").ddl_if(dialect="sqlite"),
+        UniqueConstraint("type", "code", name=f"uq_{table}_type_code"),
+    )
+
+
 class Holding(Base):
     __tablename__ = "holdings"
-    __table_args__ = (CheckConstraint(f"type IN ({ASSET_TYPE_VALUES})", name="ck_holdings_asset_type"),)
+    __table_args__ = asset_constraints("holdings")
 
     id = Column(Integer, primary_key=True, index=True)
     type = Column(String(10), nullable=False)   # 'stock' | 'fund'
@@ -48,7 +63,7 @@ class Transaction(Base):
 
 class WatchItem(Base):
     __tablename__ = "watchlist"
-    __table_args__ = (CheckConstraint(f"type IN ({ASSET_TYPE_VALUES})", name="ck_watchlist_asset_type"),)
+    __table_args__ = asset_constraints("watchlist")
 
     id = Column(Integer, primary_key=True, index=True)
     type = Column(String(10), nullable=False)   # 'stock' | 'fund'

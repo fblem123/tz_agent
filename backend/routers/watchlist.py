@@ -1,12 +1,15 @@
+import asyncio
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from database import get_db
+from database import get_db, read_rows
 from models import WatchItem
 from services.asset_types import AssetType
+from services.asset_writes import lock_asset, require_code, write_assets
 from services.codes import normalize_asset_code, normalize_fund_code, normalize_stock_code
 from services.fund import analyze_fund, fetch_funds, search_fund
 from services.market import analyze_stock, fetch_stocks, search_stock
@@ -21,14 +24,18 @@ class WatchCreate(BaseModel):
 
 
 @router.get("")
-async def list_watchlist(db: Session = Depends(get_db)):
-    items = db.query(WatchItem).order_by(WatchItem.added_at.desc()).all()
+async def list_watchlist():
+    items = await read_rows(select(WatchItem).order_by(WatchItem.added_at.desc()))
 
     stock_codes = [normalize_stock_code(i.code) for i in items if i.type == "stock"]
     fund_codes = [normalize_fund_code(i.code) for i in items if i.type == "fund"]
 
-    stock_data = await fetch_stocks(stock_codes) if stock_codes else {}
-    fund_data = await fetch_funds(fund_codes) if fund_codes else {}
+    async def quotes(fetch, codes):
+        return await fetch(codes) if codes else {}
+
+    stock_data, fund_data = await asyncio.gather(
+        quotes(fetch_stocks, stock_codes), quotes(fetch_funds, fund_codes),
+    )
     markets = {AssetType.STOCK: stock_data, AssetType.FUND: fund_data}
 
     result = []
@@ -51,19 +58,16 @@ async def list_watchlist(db: Session = Depends(get_db)):
 
 @router.post("")
 def add_watch(body: WatchCreate, db: Session = Depends(get_db)):
-    norm_code = normalize_asset_code(body.type, body.code)
-    if not norm_code:
+    if not body.code.strip():
         raise HTTPException(400, "代码不能为空")
-    exists = (
-        db.query(WatchItem)
-        .filter(WatchItem.type == body.type, WatchItem.code.in_([norm_code, body.code.strip()]))
-        .first()
-    )
-    if exists:
-        raise HTTPException(400, "该标的已在自选列表中")
-    item = WatchItem(type=body.type, code=norm_code, name=body.name)
-    db.add(item)
-    db.commit()
+    code = require_code(body.type, body.code)
+    message = "该标的已在自选列表中"
+    with write_assets(db, "watchlist", 400, message):
+        lock_asset(db, body.type, code)
+        if db.query(WatchItem).filter_by(type=body.type, code=code).first():
+            raise HTTPException(400, message)
+        item = WatchItem(type=body.type, code=code, name=body.name)
+        db.add(item)
     db.refresh(item)
     return item
 

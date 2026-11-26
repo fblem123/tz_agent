@@ -1,5 +1,6 @@
 """Verify the public frontend, retained assets, and API access after cutover."""
 import gzip
+import os
 import sys
 from pathlib import Path
 from urllib.error import HTTPError
@@ -66,6 +67,7 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 def main():
+    paused = os.getenv("TZAGENT_VERIFY_WRITE_PAUSED") == "true"
     base, release, previous_file, cover_file, workspace_file, assets_dir = sys.argv[1:]
     previous = asset_names(Path(previous_file).read_text())
     current = set()
@@ -97,16 +99,20 @@ def main():
     assert status == 200 and headers["Cache-Control"] == "no-store" and b"location.replace('/refresh')" in body
     for path, method in (("/api/access", "GET"), ("/api/portfolio", "GET"), ("/api/transactions", "POST")):
         status, headers, _ = check(base, path, method)
-        assert status == 403 and "WWW-Authenticate" not in headers, path
+        assert status == (503 if paused and method == "POST" else 403) and "WWW-Authenticate" not in headers, path
         assert headers["X-Tzagent-Release"] == release, path
         if path == "/api/portfolio":
             assert headers["Clear-Site-Data"] == '"cache"', path
     status, headers, _ = check(base, "/login")
-    assert status == 401 and "Basic" in headers["WWW-Authenticate"]
+    assert status == (503 if paused else 401)
+    if not paused:
+        assert "Basic" in headers["WWW-Authenticate"]
     status, _, _ = check(base, "/internal/workspace-login")
     assert status == 404
     status, headers, _ = check(base, "/login/register/code", "POST", data=b"{}")
-    assert status == 422 and headers["Cache-Control"] == "no-store"
+    assert status == (503 if paused else 422)
+    if not paused:
+        assert headers["Cache-Control"] == "no-store"
     status, _, _ = check(base, "/mcp/portfolio?operation=top_weights")
     assert status == 401
     print(f"Verified {len(current)} current and {len(previous)} previous asset references, public navigation, and private APIs.")

@@ -23,7 +23,7 @@ from main import app  # noqa: E402
 from services.transactions import ACCOUNT_ID, _market_today, _sync_to_portfolio  # noqa: E402
 from models import Holding, StrategyPreset, Transaction, TransactionRequest, WatchItem  # noqa: E402
 from services.codes import normalize_fund_code, normalize_stock_code  # noqa: E402
-from services.valuation import CHINA_TIME  # noqa: E402
+from services.valuation import CHINA_TIME, summarize_valuations  # noqa: E402
 from services.fund import analyze_fund  # noqa: E402
 from services.market import _parse_one, analyze_stock  # noqa: E402
 
@@ -145,6 +145,50 @@ class Core(unittest.TestCase):
         exported = {row["code"]: row for row in csv.DictReader(io.StringIO(raw.content.decode("utf-8-sig")))}
         self.assertEqual(exported["000001"]["name"], "测试基金")
         self.assertEqual(exported["sh600036"]["buy_date"], "2025-01-02")
+
+    def test_csv_rejects_bad_values_and_rolls_back_earlier_rows(self):
+        header = "type,code,shares,cost_price,buy_date\n"
+        valid = "stock,600036,5,10,2025-01-02\n"
+        for invalid in ("stock,000001,NaN,1,\n", "stock,000001,2,inf,\n",
+                        "stock,000001,abc,1,\n", "stock,000001,2,1,2025-02-30\n",
+                        'stock,000001,"2,1,\n'):
+            with self.subTest(invalid=invalid):
+                result = self.call("POST", "/api/portfolio/import", 422,
+                                   files={"file": ("holdings.csv", header + valid + invalid, "text/csv")})
+                self.assertIn("第 3 行", result["detail"])
+                self.assertEqual(self.call("GET", "/api/portfolio")["holdings"], [])
+        self.call("POST", "/api/portfolio/import", 422,
+                  files={"file": ("holdings.csv", "name,shares\n", "text/csv")})
+
+    def test_valuation_releases_db_connections_before_market_io(self):
+        self.call("POST", "/api/portfolio", json={"type": "stock", "code": "600036", "shares": 5})
+        self.call("POST", "/api/watchlist", json={"type": "stock", "code": "600036"})
+
+        async def quote(_codes):
+            self.assertEqual(engine.pool.checkedout(), 0)
+            return {STOCK["code"]: STOCK}
+
+        for route in ("portfolio", "watchlist"):
+            with patch(f"routers.{route}.fetch_stocks", side_effect=quote):
+                self.call("GET", f"/api/{route}")
+
+    def test_valuation_handles_aggregate_overflow_with_known_cost(self):
+        row = {"type": "stock", "current_value": 1e308, "cost_amount": 100,
+               "day_profit": None, "total_profit": 1e308}
+        summary = summarize_valuations([dict(row), dict(row)])
+        self.assertEqual(summary["total_cost"], 200)
+        self.assertIsNone(summary["total_profit"])
+        self.assertIsNone(summary["total_profit_rate"])
+
+    def test_strategy_rejects_non_finite_filters_before_fetching_quotes(self):
+        with patch("routers.strategy._load_universe", AsyncMock(return_value=([STOCK], "eastmoney"))) as quotes:
+            self.call("GET", "/api/strategy/screen?pe_max=NaN", 422)
+            quotes.assert_not_awaited()
+
+    def test_market_rejects_non_finite_provider_quote(self):
+        parts = [""] * 50
+        parts[3], parts[4] = "Infinity", "10"
+        self.assertIsNone(_parse_one("sh600036", "~".join(parts)))
 
     def test_core06_demo_idempotence_and_missing_quote(self):
         self.assertEqual(self.call("POST", "/api/portfolio/demo")["added"], 6)

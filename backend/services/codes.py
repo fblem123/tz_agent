@@ -62,3 +62,18 @@ def normalize_asset_code(asset_type: str, code: str) -> str:
     if asset_type == "fund":
         return normalize_fund_code(code)
     return (code or "").strip()
+
+
+def classify_asset_code(asset_type: str, code: str | None) -> tuple[str | None, str | None]:
+    """Return a validated canonical code or an audit reason without changing legacy readers."""
+    if asset_type not in {"stock", "fund"}:
+        return None, "invalid_asset_type"
+    if not isinstance(code, str) or not code.strip():
+        return None, "invalid_code"
+    normalized = normalize_asset_code(asset_type, code)
+    pattern = r"(?:sh|sz|bj)[0-9]{6}" if asset_type == "stock" else r"[0-9]{6}"
+    if re.fullmatch(pattern, normalized):
+        return normalized, None
+    if asset_type == "stock" and re.fullmatch(r"[0-9]{6}", code.strip()):
+        return None, "market_undetermined"
+    return None, "invalid_code"
