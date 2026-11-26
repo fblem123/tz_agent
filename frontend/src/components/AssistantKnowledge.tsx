@@ -102,7 +102,7 @@ export default function AssistantKnowledge({ onClose }: { onClose: () => void })
   }
 
   return (
-    <Drawer open title="资料库" width={580} onClose={onClose}>
+    <Drawer open title="资料库" width="min(580px, 100vw)" onClose={onClose}>
       <section className="assistant-documents">
         <Space wrap>
           <Button icon={<FileAddOutlined />} onClick={() => picker.current?.click()} disabled={busy || loading}>导入文件</Button>
