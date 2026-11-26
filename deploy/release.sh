@@ -16,7 +16,8 @@ backend_env=$(realpath "$1")
 gateway=tz_agent-gateway-1
 network=tz_agent_default
 config=/opt/projects/tz_agent/Caddyfile
-domain=https://tzagent.online
+domain=https://agentzc.online
+legacy_domain=https://tzagent.online
 release_root=/etc/tzagent/releases
 mkdir -p "$release_root"
 exec 9>"$release_root/release.lock"
@@ -139,7 +140,9 @@ cmp -s "$config" "$release/Caddyfile.before" || { echo "Gateway configuration ch
 switched=1
 cat "$release/Caddyfile.next" >"$config"
 docker exec "$gateway" caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile >"$release/caddy-reload.log" 2>&1
-python3 "$scratch/deploy/verify_release.py" "$domain" "$id" "$scratch/previous.html" "$scratch/new-cover.html" "$scratch/new.html" "$scratch/assets"
+for public_domain in "$domain" "$legacy_domain"; do
+  python3 "$scratch/deploy/verify_release.py" "$public_domain" "$id" "$scratch/previous.html" "$scratch/new-cover.html" "$scratch/new.html" "$scratch/assets"
+done
 published=1
 printf '%s\n' "$id" > "$release/active"
 printf 'Released %s. Previous upstreams kept available. Release files: %s\n' "$id" "$release"

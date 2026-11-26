@@ -1,4 +1,4 @@
-{$TZAGENT_DOMAIN:tzagent.online} {
+{$TZAGENT_DOMAIN:tzagent.online}, agentzc.online {
     route {
         header X-Tzagent-Release {$TZAGENT_RELEASE:local}
 
