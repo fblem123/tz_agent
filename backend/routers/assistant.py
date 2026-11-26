@@ -5,7 +5,7 @@ import json
 import os
 import secrets
 import time
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -15,6 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.requests import ClientDisconnect
 
 from database import WORKSPACE_ISOLATION, workspace_id
+from services.assistant_knowledge import answer_question, retrieve
 from services.assistant_history import conversation_turns, list_conversations, save_turn
 from services.model_transport import ModelBudgetError, ModelError
 from services.observability import SSE_EVENTS, mark_owner
@@ -36,16 +37,17 @@ class Question(BaseModel):
     model_config = ConfigDict(extra="forbid")
     question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
     conversation_id: UUID | None = None
+    mode: Literal["portfolio", "knowledge"] = "portfolio"
 
 
-async def _body(request: Request, schema):
+async def _body(request: Request, schema, *, max_bytes=MAX_BODY_BYTES):
     if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
         raise HTTPException(415, "请使用 application/json。")
     try:
         async with asyncio.timeout(5):
             body = bytearray()
             async for chunk in request.stream():
-                if len(body) + len(chunk) > MAX_BODY_BYTES:
+                if len(body) + len(chunk) > max_bytes:
                     raise HTTPException(413, "请求内容过长。")
                 body.extend(chunk)
     except ClientDisconnect:
@@ -157,15 +159,19 @@ async def query(request: Request, owner: str = Depends(owner_dependency)):
     model = request.app.state.assistant_model
 
     async def stream():
-        yield _event("status", {"message": "正在理解问题并查询持仓。"})
+        knowledge_mode = body.mode == "knowledge"
+        yield _event("status", {"message": "正在检索资料。" if knowledge_mode else "正在理解问题并查询持仓。"})
         try:
             if model is None:
                 yield _event("error", {"code": "model_unconfigured", "message": "模型未配置，请联系管理员填写服务地址、模型名和凭据。"})
                 return
             async with asyncio.timeout(REQUEST_TIMEOUT):
-                intent = await model.intent(body.question)
-                # The only tool dispatch. No model arguments can select a user or execute code.
-                result = await query_portfolio(intent, owner, request.app.state.assistant_industries)
+                if knowledge_mode:
+                    sources = await asyncio.to_thread(retrieve, body.question)
+                    result = await answer_question(model, body.question, sources)
+                else:
+                    intent = await model.intent(body.question)
+                    result = await query_portfolio(intent, owner, request.app.state.assistant_industries)
             if body.conversation_id is not None:
                 turn_id = await asyncio.to_thread(save_turn, body.conversation_id, body.question, result)
                 result = {**result, "turn_id": turn_id}
@@ -186,7 +192,7 @@ async def query(request: Request, owner: str = Depends(owner_dependency)):
             yield _event("error", {"code": "portfolio_limit", "message": str(exc)})
             return
         except SQLAlchemyError:
-            yield _event("error", {"code": "portfolio_failed", "message": "持仓读取失败，请重试。"})
+            yield _event("error", {"code": "portfolio_failed", "message": "读取资料失败，请重试。" if knowledge_mode else "持仓读取失败，请重试。"})
             return
         yield _event("done", {})
 

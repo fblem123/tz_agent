@@ -33,6 +33,7 @@ class Browser(unittest.TestCase):
         self.errors, self.requests, self.unexpected = [], [], []
         self.authenticated = True
         self.conversations = {}
+        self.knowledge_documents = {}
         self.mcp_enabled = False
         self.workspace_guest = False
         self.missing_valuation = False
@@ -122,6 +123,12 @@ class Browser(unittest.TestCase):
         if path == "/api/assistant/session":
             self.authenticated = True
             return route.fulfill(status=204)
+        if path == "/api/assistant/documents":
+            if method == "POST":
+                record = {"id": "fixture-document", **request.post_data_json}
+                self.knowledge_documents[record["id"]] = record
+                return route.fulfill(status=201, json=record)
+            return route.fulfill(json=list(self.knowledge_documents.values()))
         if path == "/api/assistant/conversations":
             return route.fulfill(json=[
                 {"id": key, "title": turns[0]["question"], "updated_at": "2026-01-02T00:00:00"}
@@ -135,6 +142,12 @@ class Browser(unittest.TestCase):
             turns = self.conversations.setdefault(request_data["conversation_id"], [])
             result = {"rows": [{**STOCK, "value": 1000}], "operation": "top_weights",
                       "message": "回归持仓结果", "turn_id": len(turns) + 1}
+            if request_data.get("mode") == "knowledge":
+                result = {"message": "每月复核一次。", "turn_id": len(turns) + 1, "rows": [], "citations": [{
+                    "id": 1, "document_id": "fixture-document", "title": "复核规则",
+                    "filename": "复核规则.md", "heading": "频率", "start_line": 2, "end_line": 2,
+                    "excerpt": "策略文件需要每月复核一次。",
+                }]}
             turns.append({"id": result["turn_id"], "question": request_data["question"], "result": result})
             return route.fulfill(content_type="text/event-stream",
                                  body=f"event: result\ndata: {json.dumps(result, ensure_ascii=False)}\n\nevent: done\ndata: {{}}\n\n")
@@ -440,6 +453,26 @@ class Browser(unittest.TestCase):
         history.get_by_role("button", name=title).click()
         expect(log.get_by_text("回归持仓结果", exact=True)).to_have_count(2)
         expect(toggle).to_have_attribute("aria-expanded", "false")
+
+    def test_assistant_knowledge_import_and_citations(self):
+        self.visit("/portfolio-assistant", "AI小助手")
+        self.page.get_by_role("button", name="资料库").click()
+        drawer = self.page.get_by_role("dialog", name="资料库")
+        drawer.locator("input[type=file]").set_input_files({
+            "name": "复核规则.md", "mimeType": "text/markdown",
+            "buffer": "# 频率\n策略文件需要每月复核一次。".encode(),
+        })
+        expect(drawer.get_by_label("标题")).to_have_value("复核规则")
+        drawer.get_by_role("button", name="保存资料").click()
+        expect(drawer.get_by_role("button", name="复核规则", exact=True)).to_be_visible()
+        drawer.get_by_role("button", name="Close").click()
+        self.page.get_by_text("资料问答", exact=True).click()
+        self.page.get_by_label("资料问题").fill("多久复核策略文件？")
+        self.page.get_by_role("button", name="发送问题").click()
+        expect(self.page.get_by_text("每月复核一次。", exact=True)).to_be_visible()
+        citation = self.page.get_by_text(re.compile(r"复核规则.*频率.*第 2"))
+        citation.click()
+        expect(self.page.get_by_text("策略文件需要每月复核一次。", exact=True)).to_be_visible()
 
     def test_ui09_theme_persistence_and_auto_refresh(self):
         self.visit("/portfolio", "持仓总览")

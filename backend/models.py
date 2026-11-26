@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Float, Date, DateTime, JSON, Text, CheckConstraint, UniqueConstraint
+from sqlalchemy import Column, Integer, String, Float, Date, DateTime, JSON, Text, CheckConstraint, UniqueConstraint, ForeignKey
 from sqlalchemy.sql import func
 from database import Base
 from services.asset_types import ASSET_TYPE_VALUES
@@ -98,3 +98,31 @@ class AssistantTurn(Base):
     question = Column(Text, nullable=False)
     result = Column(JSON, nullable=False)
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
+
+
+
+class AssistantDocument(Base):
+    __tablename__ = "assistant_documents"
+    __table_args__ = (UniqueConstraint("digest", name="uq_assistant_documents_digest"),)
+
+    id = Column(String(36), primary_key=True)
+    title = Column(String(160), nullable=False)
+    filename = Column(String(160), nullable=False)
+    content = Column(Text, nullable=False)
+    digest = Column(String(64), nullable=False)
+    created_at = Column(DateTime, server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
+
+
+class AssistantChunk(Base):
+    __tablename__ = "assistant_chunks"
+    __table_args__ = (UniqueConstraint("document_id", "ordinal", name="uq_assistant_chunks_ordinal"),)
+
+    id = Column(Integer, primary_key=True)
+    document_id = Column(String(36), ForeignKey("assistant_documents.id", ondelete="CASCADE"), nullable=False)
+    ordinal = Column(Integer, nullable=False)
+    heading = Column(Text, nullable=False)
+    start_line = Column(Integer, nullable=False)
+    end_line = Column(Integer, nullable=False)
+    content = Column(Text, nullable=False)
+    terms = Column(Text, nullable=False)

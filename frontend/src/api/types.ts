@@ -207,3 +207,33 @@ export interface FundAnalysis {
   score?: number
   suggestion?: string
 }
+
+export interface KnowledgeDocumentInput {
+  title: string
+  filename: string
+  content: string
+}
+
+export interface KnowledgeDocumentSummary {
+  id: string
+  title: string
+  filename: string
+  digest: string
+  created_at: string
+  updated_at: string
+}
+
+export interface KnowledgeDocument extends KnowledgeDocumentSummary {
+  content: string
+}
+
+export interface KnowledgeCitation {
+  id: number
+  document_id: string
+  title: string
+  filename: string
+  heading: string
+  start_line: number
+  end_line: number
+  excerpt: string
+}

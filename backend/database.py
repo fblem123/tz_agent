@@ -79,8 +79,10 @@ def init_db():
                 "SELECT nspname FROM pg_namespace WHERE nspname ~ '^workspace_[0-9a-f]{48}$'"
             )).all()
             for schema in schemas:
-                models.AssistantTurn.__table__.create(
-                    conn.execution_options(schema_translate_map={None: schema}), checkfirst=True,
+                Base.metadata.create_all(
+                    conn.execution_options(schema_translate_map={None: schema}),
+                    tables=[models.AssistantTurn.__table__, models.AssistantDocument.__table__,
+                            models.AssistantChunk.__table__],
                 )
         return
     from services.asset_types import ASSET_TYPE_VALUES

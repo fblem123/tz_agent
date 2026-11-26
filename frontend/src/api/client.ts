@@ -1,7 +1,7 @@
 import axios from 'axios'
 import type {
   AssetInput, AssetSearchResult, AssetType, DailyRecommendations, FundAnalysis, HoldingInput, HoldingRecord,
-  MarketIndex, Portfolio, Quote, ScreenQuery, ScreenResult, StockAnalysis, StrategyAlgorithms, StrategyPreset,
+  KnowledgeDocument, KnowledgeDocumentInput, KnowledgeDocumentSummary, MarketIndex, Portfolio, Quote, ScreenQuery, ScreenResult, StockAnalysis, StrategyAlgorithms, StrategyPreset,
   Transaction, TransactionFilters, TransactionInput, WatchItem, WatchRecord,
 } from './types'
 
@@ -117,3 +117,13 @@ export function apiErrorMessage(error: unknown, fallback?: string): string {
 }
 
 export default api
+
+const documentsPath = '/assistant/documents'
+
+export const knowledgeApi = {
+  list: (signal?: AbortSignal) => api.get<KnowledgeDocumentSummary[]>(documentsPath, { signal }),
+  get: (id: string, signal?: AbortSignal) => api.get<KnowledgeDocument>(`${documentsPath}/${id}`, { signal }),
+  create: (data: KnowledgeDocumentInput) => api.post<KnowledgeDocumentSummary>(documentsPath, data),
+  update: (id: string, data: KnowledgeDocumentInput) => api.put<KnowledgeDocumentSummary>(`${documentsPath}/${id}`, data),
+  remove: (id: string) => api.delete(`${documentsPath}/${id}`),
+}

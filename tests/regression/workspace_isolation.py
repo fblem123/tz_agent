@@ -92,6 +92,21 @@ with TestClient(app, base_url=BASE) as alice, patch("routers.portfolio.fetch_sto
     assert checked(bob.get(history)) == []
     checked(bob.get(f"{history}/{thread}"), 404)
     checked(TestClient(app, base_url=BASE).get(history), 403)
+    documents = "/api/assistant/documents"
+    source = {"title": "内部规则", "filename": "policy.md", "content": "# 计划\n专用政策关键词仅属于甲工作台。"}
+    created_document = checked(alice.post(documents, json=source), 201)
+    document_path = f"{documents}/{created_document['id']}"
+    checked(bob.get(document_path), 404)
+    checked(bob.put(document_path, json=source), 404)
+    checked(bob.delete(document_path), 404)
+    assert checked(bob.get(documents)) == []
+    isolated_answer = bob.post("/api/assistant/query", json={"mode": "knowledge", "question": "专用政策关键词"})
+    assert isolated_answer.status_code == 200 and "资料库里没有足够依据" in isolated_answer.text
+    assert "event: done" in isolated_answer.text
+
+    checked(bob.post(documents, json=source), 201)
+    assert checked(alice.get(document_path))["content"] == source["content"]
+
 
     mcp_query = "/mcp/portfolio?operation=top_weights&limit=2"
     checked(alice.get(mcp_query), 401)

@@ -27,7 +27,7 @@ def protect_model_context(payload):
     """Block known deployment secrets and private-key blocks before egress."""
     secrets = [os.getenv(name, "") for name in (
         "AI_MODEL_API_KEY", "AI_OWNER_ACCESS_TOKEN", "OBS_METRICS_TOKEN", "WORKSPACE_SESSION_SECRET",
-        "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "POSTGRES_PASSWORD",
+        "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "POSTGRES_PASSWORD", "WORKSPACE_SMTP_PASSWORD",
     )]
     for name in ("DATABASE_URL", "OBS_DATABASE_URL"):
         raw = os.getenv(name, "")

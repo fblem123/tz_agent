@@ -5,7 +5,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from database import init_db
-from routers import assistant, internal_telemetry, mcp_access, portfolio, strategy, transactions, watchlist, workspace_access
+from routers import assistant, assistant_knowledge, internal_telemetry, mcp_access, portfolio, strategy, transactions, watchlist, workspace_access
 from services.assistant_model import ModelAdapter, ModelConfig
 from services.assistant_portfolio import load_industries
 from services.codes import normalize_fund_code, normalize_stock_code
@@ -54,6 +54,7 @@ app.include_router(workspace_access.router)
 app.add_api_route("/api/logout", workspace_access.logout, methods=["POST"], status_code=204)
 app.include_router(portfolio.router)
 app.include_router(assistant.router)
+app.include_router(assistant_knowledge.router)
 app.include_router(mcp_access.router)
 app.include_router(transactions.router)
 app.include_router(strategy.router)

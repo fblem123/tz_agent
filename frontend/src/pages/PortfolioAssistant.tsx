@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Alert, Button, Form, Input, Space, Table, Typography } from 'antd'
+import { Alert, Button, Form, Input, Segmented, Space, Table, Typography } from 'antd'
 import { ArrowUpOutlined, CommentOutlined, HistoryOutlined, PlusOutlined, StopOutlined } from '@ant-design/icons'
 import type { TableColumnsType } from 'antd'
 import { useWorkspace } from '../context/WorkspaceContext'
 import { createUuid, workspaceHeaders } from '../api/client'
+import type { KnowledgeCitation } from '../api/types'
+import AssistantKnowledge from '../components/AssistantKnowledge'
 import McpAccess from '../components/McpAccess'
 
 const suggestions = ['我当前占比最高的五个持仓是什么？', '哪些持仓没有最新行情？', '按行业汇总我的仓位。']
@@ -12,6 +14,7 @@ const quoteLabels = { available: '可用', missing: '缺失', stale: '过旧' }
 
 type MissingField = keyof typeof fieldLabels
 type QuoteStatus = keyof typeof quoteLabels
+type AssistantMode = 'portfolio' | 'knowledge'
 type Operation = 'top_weights' | 'missing_quotes' | 'industry_summary'
 type Pending = '' | 'status' | 'login' | 'query' | 'history'
 
@@ -46,6 +49,7 @@ type ResultRow = HoldingRow | IndustryRow
 
 interface QueryResult {
   message: string
+  citations?: KnowledgeCitation[]
   turn_id?: number
   explanation?: string
   operation?: Operation
@@ -87,7 +91,7 @@ async function request(path: string, options: RequestInit) {
   return response
 }
 
-function post(data: { access_token: string } | { question: string; conversation_id: string }, signal: AbortSignal): RequestInit {
+function post(data: { access_token: string } | { question: string; conversation_id: string; mode: AssistantMode }, signal: AbortSignal): RequestInit {
   return { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data), signal }
 }
 
@@ -131,6 +135,8 @@ export default function PortfolioAssistant() {
   const { privacyMode } = useWorkspace()
   const [config, setConfig] = useState<AssistantConfig | null>(null)
   const [question, setQuestion] = useState('')
+  const [mode, setMode] = useState<AssistantMode>('portfolio')
+  const [documentsOpen, setDocumentsOpen] = useState(false)
   const [token, setToken] = useState('')
   const [error, setError] = useState('')
   const [pending, setPending] = useState<Pending>('')
@@ -231,7 +237,7 @@ export default function PortfolioAssistant() {
     setPendingQuestion(submitted)
     void run(async (signal) => {
       try {
-        await readEvents(await request('query', post({ question: submitted, conversation_id: id }, signal)), (result) => {
+        await readEvents(await request('query', post({ question: submitted, conversation_id: id, mode }, signal)), (result) => {
           if (signal.aborted) return
           setTurns((previous) => [...previous, { id: result.turn_id ?? -(previous.length + 1), question: submitted, result }])
           setPendingQuestion('')
@@ -268,7 +274,20 @@ export default function PortfolioAssistant() {
 
   const renderAnswer = (result: QueryResult) => (
     <Space direction="vertical" size={8} style={{ width: '100%' }}>
-      <Typography.Text>{result.message}</Typography.Text>
+      <Typography.Text className="assistant-answer-text">{result.message}</Typography.Text>
+      {!!result.citations?.length && (
+        <section className="assistant-citations" aria-label="资料引用">
+          <strong>资料引用</strong>
+          {result.citations.map((source) => (
+            <details key={source.id}>
+              <summary>[{source.id}] {source.title}{source.heading && ` · ${source.heading}`} · 第 {source.start_line}
+                {source.end_line !== source.start_line ? `–${source.end_line}` : ''} 行</summary>
+              <small>{source.filename}</small>
+              <p>{source.excerpt}</p>
+            </details>
+          ))}
+        </section>
+      )}
       {result.explanation && <Typography.Text>{result.explanation}</Typography.Text>}
       {result.valuation_basis && <Typography.Text type="secondary">{result.valuation_basis}</Typography.Text>}
       {result.as_of && (
@@ -322,6 +341,7 @@ export default function PortfolioAssistant() {
           {config?.authenticated && <Button type="text" icon={<HistoryOutlined />} aria-label="切换对话历史"
             aria-expanded={historyOpen} aria-controls="assistant-history" onClick={() => setHistoryOpen(!historyOpen)} />}
           <h2>{title}</h2>
+          {config?.authenticated && <Button onClick={() => setDocumentsOpen(true)}>资料库</Button>}
           {config?.mcp_enabled && <McpAccess />}
         </header>
         <div className="assistant-scroll" ref={scroll}>
@@ -341,11 +361,17 @@ export default function PortfolioAssistant() {
             {ready && turns.length === 0 && !pendingQuestion && pending !== 'history' && !error && (
               <div className="assistant-welcome">
                 <div className="assistant-mark" aria-hidden="true"><CommentOutlined /></div>
-                <h3>今天想了解哪个持仓问题？</h3>
-                <p>查询仓位占比、行业分布和行情缺失情况。</p>
-                <div className="assistant-suggestions">
-                  {suggestions.map((text) => <Button key={text} disabled={!!pending} onClick={() => query(text)}>{text}</Button>)}
-                </div>
+                {mode === 'portfolio' ? <>
+                  <h3>今天想了解哪个持仓问题？</h3>
+                  <p>查询仓位占比、行业分布和行情缺失情况。</p>
+                  <div className="assistant-suggestions">
+                    {suggestions.map((text) => <Button key={text} disabled={!!pending} onClick={() => query(text)}>{text}</Button>)}
+                  </div>
+                </> : <>
+                  <h3>你的资料，可以直接问</h3>
+                  <p>上传策略说明或投研笔记，按问题查找依据与出处。</p>
+                  <Button onClick={() => setDocumentsOpen(true)}>管理资料</Button>
+                </>}
               </div>
             )}
             {pending === 'history' && <Typography.Text>正在加载历史对话…</Typography.Text>}
@@ -356,7 +382,7 @@ export default function PortfolioAssistant() {
               </article>)}
               {pendingQuestion && <article className="assistant-turn">
                 <div className="assistant-question">{pendingQuestion}</div>
-                {pending === 'query' && <div className="assistant-reply">正在查询持仓…</div>}
+                {pending === 'query' && <div className="assistant-reply">{mode === 'portfolio' ? '正在查询持仓…' : '正在检索资料…'}</div>}
               </article>}
             </div>
             {error && <Alert type="error" showIcon message={error}
@@ -365,7 +391,8 @@ export default function PortfolioAssistant() {
         </div>
         {ready && <Form className="assistant-composer" onFinish={() => query(question)}>
           <div className="assistant-input">
-            <Input.TextArea ref={input} aria-label="持仓问题" placeholder="输入持仓问题" value={question}
+            <Input.TextArea ref={input} aria-label={mode === 'portfolio' ? '持仓问题' : '资料问题'}
+              placeholder={mode === 'portfolio' ? '输入持仓问题' : '提问关于资料库的内容'} value={question}
               maxLength={1000} autoSize={{ minRows: 2, maxRows: 5 }} variant="borderless"
               onChange={(event) => setQuestion(event.target.value)}
               onPressEnter={(event) => {
@@ -381,9 +408,14 @@ export default function PortfolioAssistant() {
               : <Button htmlType="submit" type="primary" icon={<ArrowUpOutlined />} aria-label="发送问题"
                 disabled={!!pending || !question.trim()} />}
           </div>
-          <span>Enter 发送 · Shift + Enter 换行</span>
+          <div className="assistant-composer-footer">
+            <Segmented<AssistantMode> aria-label="助手模式" value={mode} onChange={setMode} disabled={!!pending}
+              options={[{ value: 'portfolio', label: '持仓查询' }, { value: 'knowledge', label: '资料问答' }]} />
+            <span>Enter 发送 · Shift + Enter 换行</span>
+          </div>
         </Form>}
       </div>
+      {documentsOpen && config?.authenticated && <AssistantKnowledge onClose={() => setDocumentsOpen(false)} />}
     </section>
   )
 }
