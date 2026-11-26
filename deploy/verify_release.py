@@ -24,6 +24,7 @@ WORKSPACE_ROUTES = {
     "/api/market/stock/{code}": {"get"},
     "/api/market/fund/{code}": {"get"},
     "/api/strategy/daily": {"get"},
+    "/api/strategy/algorithms": {"get"},
     "/api/strategy/screen": {"get"},
     "/api/strategy/presets": {"get", "post"},
     "/api/strategy/presets/{preset_id}": {"delete"},

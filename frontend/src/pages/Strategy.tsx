@@ -1,6 +1,6 @@
 import type { TableColumnsType } from 'antd'
-import type { DailyRecommendations, ScreenQuery, ScreenSettings, ScreenStock, StrategyPreset } from '../api/types'
-import React, { useState, useEffect } from 'react'
+import type { DailyRecommendations, ScreenQuery, ScreenSettings, ScreenStock, StrategyAlgorithms, StrategyPreset } from '../api/types'
+import React, { useState, useEffect, useRef, useCallback } from 'react'
 import {
   Table,
   Button,
@@ -9,6 +9,7 @@ import {
   InputNumber,
   Space,
   Segmented,
+  Select,
   Tag,
   Modal,
   message,
@@ -58,6 +59,11 @@ const BUILTIN_PRESETS = [
 export default function Strategy() {
   const { refreshTick, openAnalysis, openQuickTrade } = useWorkspace()
   const [mode, setMode] = useState('daily')
+  const [algorithms, setAlgorithms] = useState<StrategyAlgorithms | null>(null)
+  const [algorithm, setAlgorithm] = useState<string>()
+  const dailyRequest = useRef<AbortController>()
+  const screenRequest = useRef<AbortController>()
+  const lastScreen = useRef<ScreenSettings>()
   const [dailyData, setDailyData] = useState<DailyRecommendations | null>(null)
   const [dailyLoading, setDailyLoading] = useState(false)
 
@@ -71,17 +77,20 @@ export default function Strategy() {
   const [presetName, setPresetName] = useState('')
   const [form] = Form.useForm<ScreenSettings>()
 
-  const loadDaily = async (silent = false) => {
+  const loadDaily = useCallback(async (selected?: string, silent = false) => {
+    dailyRequest.current?.abort()
+    const request = new AbortController()
+    dailyRequest.current = request
     if (!silent) setDailyLoading(true)
     try {
-      const res = await strategyApi.daily()
-      setDailyData(res.data)
+      const res = await strategyApi.daily(selected, request.signal)
+      if (!request.signal.aborted) setDailyData(res.data)
     } catch {
-      message.error('获取每日量化优选失败')
+      if (!request.signal.aborted) message.error('获取每日量化优选失败')
     } finally {
-      if (!silent) setDailyLoading(false)
+      if (!request.signal.aborted) setDailyLoading(false)
     }
-  }
+  }, [])
 
   const loadPresets = async () => {
     try {
@@ -92,16 +101,38 @@ export default function Strategy() {
     }
   }
 
+  const displayedAlgorithm = algorithm ?? algorithms?.default
+
   useEffect(() => {
-    loadDaily(refreshTick > 0)
-  }, [refreshTick])
+    void loadDaily(algorithm, refreshTick > 0)
+  }, [algorithm, loadDaily, refreshTick])
+
+  useEffect(() => {
+    const request = new AbortController()
+    strategyApi.algorithms(request.signal)
+      .then(({ data }) => {
+        if (!request.signal.aborted) setAlgorithms(data)
+      })
+      .catch(() => {
+        if (!request.signal.aborted) message.error('获取排序算法失败')
+      })
+    return () => {
+      request.abort()
+      dailyRequest.current?.abort()
+      screenRequest.current?.abort()
+    }
+  }, [])
 
   useEffect(() => {
     loadPresets()
   }, [])
 
-  const runScreenWithValues = async (values: ScreenSettings) => {
-    const params: ScreenQuery = {}
+  const runScreenWithValues = async (values: ScreenSettings, selected = algorithm) => {
+    lastScreen.current = values
+    screenRequest.current?.abort()
+    const request = new AbortController()
+    screenRequest.current = request
+    const params: ScreenQuery = { algorithm: selected }
     if (values.pe_max != null) params.pe_max = values.pe_max
     if (values.pb_max != null) params.pb_max = values.pb_max
     if (values.roe_min != null) params.roe_min = values.roe_min
@@ -114,15 +145,27 @@ export default function Strategy() {
 
     setScreening(true)
     try {
-      const res = await strategyApi.screen(params)
+      const res = await strategyApi.screen(params, request.signal)
+      if (request.signal.aborted) return
       setScreenResult(res.data.stocks || [])
       setScreenSource(res.data.source || '')
       message.success(`筛选完成，命中 ${res.data.total} 只标的`)
     } catch (e) {
-      message.error('筛选失败: ' + (apiErrorMessage(e)))
+      if (!request.signal.aborted) message.error('筛选失败: ' + apiErrorMessage(e))
     } finally {
-      setScreening(false)
+      if (!request.signal.aborted) setScreening(false)
     }
+  }
+
+  const changeAlgorithm = (selected: string) => {
+    if (selected === displayedAlgorithm) return
+    dailyRequest.current?.abort()
+    setAlgorithm(selected)
+    setDailyLoading(true)
+    setDailyData(null)
+    setScreenResult([])
+    setScreenSource('')
+    if (lastScreen.current) void runScreenWithValues(lastScreen.current, selected)
   }
 
   const handleScreen = () => {
@@ -385,6 +428,17 @@ export default function Strategy() {
             { label: '多因子条件选股器', value: 'screen' },
           ]}
         />
+        {algorithms && (
+          <Select
+            aria-label="排序算法"
+            value={displayedAlgorithm}
+            onChange={changeAlgorithm}
+            options={algorithms.algorithms.map(({ id, label, description }) => ({
+              value: id, label, title: description,
+            }))}
+            style={{ minWidth: 140 }}
+          />
+        )}
         {mode === 'daily' && sourceBadge(dailyData?.source)}
         {mode === 'screen' && sourceBadge(screenSource)}
       </div>
@@ -394,13 +448,13 @@ export default function Strategy() {
         <div className="surface-card-flush fin-table">
           <div className="section-header">
             <Space size={10}>
-              <span className="section-title">每日综合评分优选池</span>
+              <span className="section-title">每日量化优选池</span>
               {dailyData?.date && <span className="code-chip">{dailyData.date}</span>}
               <span style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>
-                综合估值分位(PE/PB)、盈利能力(ROE)、量比换手与主力净流入自动打分排序
+                {algorithms?.algorithms.find(({ id }) => id === displayedAlgorithm)?.description}
               </span>
             </Space>
-            <Button size="small" icon={<ReloadOutlined />} onClick={() => loadDaily()} loading={dailyLoading}>
+            <Button size="small" icon={<ReloadOutlined />} onClick={() => loadDaily(algorithm)} loading={dailyLoading}>
               重新计算
             </Button>
           </div>

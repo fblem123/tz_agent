@@ -32,6 +32,14 @@ npm --prefix frontend run dev -- --host 127.0.0.1 --port 5173
 
 首页 `/` 由静态 HTML 和内联样式直接渲染。登录或注册时才加载表单组件，进入工作台时加载独立入口 `workspace.html`。发布脚本同时验证两个入口及其静态资源，工作台路由由 Nginx 回退到 `workspace.html`。
 
+## 量化选股算法
+
+量化选股页可在综合评分、估值优先和动量优先之间切换。每日优选自动重新计算，已执行的筛选按原条件重新排序。算法按请求选择，多用户互不影响。
+
+- `GET /api/strategy/algorithms` 返回可用算法和默认值。
+- `GET /api/strategy/daily` 和 `GET /api/strategy/screen` 都接受可选查询参数 `algorithm`，例如 `algorithm=value`。省略时使用原有综合评分 `quality`，未知值返回 422。
+- 两个结果接口通过 `algorithm` 返回实际算法，标的的 `quality_score` 字段保留原有名称并承载该算法的分数。
+
 ## 资产类型与估值
 
 持仓、自选和交易账本使用 `stock`（股票、场内 ETF）或 `fund`（场外基金）。持仓 CSV 中的 `type` 列使用这两个固定值。非法类型会拒绝写入。

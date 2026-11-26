@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 from datetime import date
+from enum import StrEnum
 from typing import Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -23,6 +24,15 @@ except Exception:
         "sh600036", "sh601318", "sh600519", "sz000001", "sz000858",
         "sz000333", "sz000651", "sh600887", "sh603288", "sh600900",
     ]
+
+
+class RankingAlgorithm(StrEnum):
+    QUALITY = "quality"
+    VALUE = "value"
+    MOMENTUM = "momentum"
+
+
+DEFAULT_ALGORITHM = RankingAlgorithm.QUALITY
 
 
 class PresetCreate(BaseModel):
@@ -118,6 +128,17 @@ async def _load_universe() -> tuple[list, str]:
     return [_normalize_tencent(s) for s in pool_stocks], "tencent_pool"
 
 
+@router.get("/algorithms")
+def list_algorithms():
+    return {
+        "default": DEFAULT_ALGORITHM,
+        "algorithms": [
+            {"id": identifier, "label": label, "description": description}
+            for identifier, (label, description, _) in _RANKERS.items()
+        ],
+    }
+
+
 @router.get("/screen")
 async def screen_stocks(
     pe_max: Optional[float] = Query(None),
@@ -129,6 +150,7 @@ async def screen_stocks(
     market_cap_max: Optional[float] = Query(None),
     turnover_min: Optional[float] = Query(None),
     turnover_max: Optional[float] = Query(None),
+    algorithm: RankingAlgorithm = DEFAULT_ALGORITHM,
 ):
     """多因子选股筛选（东财实时全维度 + 腾讯高可用兜底）"""
     universe, source = await _load_universe()
@@ -145,24 +167,19 @@ async def screen_stocks(
         turnover_max,
         has_roe=(source == "eastmoney"),
     )
-    scored = [{**s, "quality_score": _quality_score(s)} for s in filtered]
-    scored.sort(key=lambda x: x["quality_score"], reverse=True)
-    return {"total": len(scored), "source": source, "stocks": scored}
+    scored = _rank(filtered, algorithm)
+    return {"total": len(scored), "source": source, "algorithm": algorithm, "stocks": scored}
 
 
 @router.get("/daily")
-async def daily_recommendations():
+async def daily_recommendations(algorithm: RankingAlgorithm = DEFAULT_ALGORITHM):
     """每日优选：综合评分最高的 12 只核心标的"""
     universe, source = await _load_universe()
-    scored = [
-        {**s, "quality_score": _quality_score(s)}
-        for s in universe
-        if (s.get("price") or 0) > 0
-    ]
-    scored.sort(key=lambda x: x["quality_score"], reverse=True)
+    scored = _rank((s for s in universe if (s.get("price") or 0) > 0), algorithm)
     return {
         "date": str(date.today()),
         "source": source,
+        "algorithm": algorithm,
         "recommendations": scored[:12],
     }
 
@@ -295,3 +312,35 @@ def _quality_score(s: dict) -> float:
         score += 2
 
     return round(max(10.0, min(98.0, score)), 1)
+
+
+def _value_score(stock: dict) -> float:
+    pe, pb, roe = (_fval(stock.get(key)) for key in ("pe", "pb", "roe"))
+    # Missing or non-positive valuations receive no valuation points.
+    earnings = min(45, 450 / pe) if pe is not None and pe > 0 else 0
+    book = min(30, 30 / pb) if pb is not None and pb > 0 else 0
+    profitability = min(25, max(0, (roe or 0) * 1.25))
+    return round(earnings + book + profitability, 1)
+
+
+def _momentum_score(stock: dict) -> float:
+    change, volume, turnover = (_fval(stock.get(key)) or 0 for key in ("change_pct", "vol_ratio", "turnover"))
+    return round(
+        min(60, max(0, 30 + 6 * change))
+        + min(25, max(0, 10 * volume))
+        + min(15, max(0, 3 * turnover)),
+        1,
+    )
+
+
+_RANKERS = {
+    RankingAlgorithm.QUALITY: ("综合评分", "综合估值、盈利能力、量价和资金流向", _quality_score),
+    RankingAlgorithm.VALUE: ("估值优先", "优先低 PE、低 PB 和较高 ROE", _value_score),
+    RankingAlgorithm.MOMENTUM: ("动量优先", "优先当日涨幅、量比和换手率", _momentum_score),
+}
+
+
+def _rank(stocks, algorithm: RankingAlgorithm) -> list[dict]:
+    _, _, score = _RANKERS[algorithm]
+    ranked = [{**stock, "quality_score": score(stock)} for stock in stocks]
+    return sorted(ranked, key=lambda stock: stock["quality_score"], reverse=True)

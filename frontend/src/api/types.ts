@@ -117,7 +117,19 @@ export interface ScreenSettings extends ScreenFilters {
   cap_max?: Amount
 }
 
+export interface RankingAlgorithm {
+  id: string
+  label: string
+  description: string
+}
+
+export interface StrategyAlgorithms {
+  default: string
+  algorithms: RankingAlgorithm[]
+}
+
 export interface ScreenQuery extends ScreenFilters {
+  algorithm?: string
   market_cap_min?: number
   market_cap_max?: number
 }
@@ -135,12 +147,14 @@ export interface ScreenStock extends MarketIndex {
 }
 
 export interface ScreenResult {
+  algorithm: string
   source: string
   stocks: ScreenStock[]
   total: number
 }
 
 export interface DailyRecommendations {
+  algorithm: string
   source: string
   date: string
   recommendations: ScreenStock[]

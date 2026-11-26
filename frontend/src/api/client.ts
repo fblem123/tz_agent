@@ -1,7 +1,7 @@
 import axios from 'axios'
 import type {
   AssetInput, AssetSearchResult, AssetType, DailyRecommendations, FundAnalysis, HoldingInput, HoldingRecord,
-  MarketIndex, Portfolio, Quote, ScreenQuery, ScreenResult, StockAnalysis, StrategyPreset,
+  MarketIndex, Portfolio, Quote, ScreenQuery, ScreenResult, StockAnalysis, StrategyAlgorithms, StrategyPreset,
   Transaction, TransactionFilters, TransactionInput, WatchItem, WatchRecord,
 } from './types'
 
@@ -76,8 +76,10 @@ export const txApi = {
 
 // 选股策略与自定义预设
 export const strategyApi = {
-  screen: (params: ScreenQuery) => api.get<ScreenResult>('/strategy/screen', { params }),
-  daily: () => api.get<DailyRecommendations>('/strategy/daily'),
+  algorithms: (signal?: AbortSignal) => api.get<StrategyAlgorithms>('/strategy/algorithms', { signal }),
+  screen: (params: ScreenQuery, signal?: AbortSignal) => api.get<ScreenResult>('/strategy/screen', { params, signal }),
+  daily: (algorithm?: string, signal?: AbortSignal) =>
+    api.get<DailyRecommendations>('/strategy/daily', { params: { algorithm }, signal }),
   listPresets: () => api.get<StrategyPreset[]>('/strategy/presets'),
   createPreset: (data: Omit<StrategyPreset, 'id'>) => api.post<StrategyPreset>('/strategy/presets', data),
   deletePreset: (id: number) => api.delete<{ ok: boolean }>(`/strategy/presets/${id}`),
