@@ -26,12 +26,12 @@ _TENCENT_HEADERS = {
 }
 
 
-def _safe_float(parts: List[str], idx: int, positive_only: bool = True) -> Optional[float]:
+def _safe_float(parts: List[str], idx: int) -> Optional[float]:
     try:
         if len(parts) <= idx or not parts[idx]:
             return None
         v = float(parts[idx])
-        if not isfinite(v) or (positive_only and v <= 0):
+        if not isfinite(v) or v <= 0:
             return None
         return v
     except (TypeError, ValueError):

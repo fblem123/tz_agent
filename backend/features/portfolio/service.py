@@ -20,7 +20,7 @@ from shared.assets.types import AssetType
 MAX_CSV_BYTES = 10 * 1024 * 1024
 
 def _decode_csv_bytes(content: bytes) -> str:
-    for enc in ("utf-8-sig", "utf-8", "gb18030"):
+    for enc in ("utf-8-sig", "gb18030"):
         try:
             return content.decode(enc)
         except UnicodeDecodeError:

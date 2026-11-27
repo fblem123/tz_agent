@@ -116,8 +116,6 @@ export function apiErrorMessage(error: unknown, fallback?: string): string {
   return fallback ?? (error instanceof Error ? error.message : '请求失败')
 }
 
-export default api
-
 const documentsPath = '/assistant/documents'
 
 export const knowledgeApi = {
