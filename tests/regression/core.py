@@ -219,9 +219,10 @@ class Core(unittest.TestCase):
         self.assertEqual(self.holding("sh600036")["shares"], 150)
         self.call("POST", "/api/transactions", json={**base, "action": "dividend", "amount": 160, "sync_portfolio": True})
         self.assertEqual(self.holding("sh600036")["cost_price"], 14.1)
-        self.call("DELETE", f"/api/transactions/{tx['id']}")
-        self.call("DELETE", f"/api/transactions/{tx['id']}", 404)
-        self.call("POST", f"/api/transactions/{tx['id']}/sync", 404)
+        rejected = self.call("DELETE", f"/api/transactions/{tx['id']}", 409)
+        self.assertEqual(rejected["code"], "SYNCED_TRANSACTION_IMMUTABLE")
+        self.assertEqual(len(self.call("GET", "/api/transactions")), 4)
+        self.assertEqual(self.holding("sh600036")["shares"], 150)
 
     def test_core08_transactions_fund_and_filters(self):
         today = _market_today().isoformat()
@@ -342,6 +343,57 @@ class Core(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=len(requests)) as pool:
             return list(pool.map(send, requests))
 
+    def test_synced_trade_rejects_edit_delete_and_atomic_bulk_delete(self):
+        path = "/api/transactions"
+        trade = self.sale(action="buy", shares=100)
+        draft = self.call("POST", path, json={**trade, "sync_portfolio": False})
+        first = self.call("POST", path, json=trade)
+        second = self.call("POST", path, json=trade)
+        expected = "SYNCED_TRANSACTION_IMMUTABLE"
+        self.assertEqual(self.call("DELETE", f"{path}/{second['id']}", 409)["code"], expected)
+        self.assertEqual(self.call("PUT", f"{path}/{second['id']}", 409, json={**trade, "shares": 2})["code"], expected)
+        self.assertEqual(self.call("POST", f"{path}/bulk-delete", 409,
+                                   json={"ids": [draft["id"], second["id"]]})["code"], expected)
+        self.assertEqual(self.call("POST", f"{path}/bulk-delete", 404,
+                                   json={"ids": [draft["id"], second["id"] + 1]})["detail"], "记录不存在")
+        self.assertEqual({row["id"] for row in self.call("GET", path)}, {draft["id"], first["id"], second["id"]})
+        self.assertEqual(self.holding("sh600036")["shares"], 200)
+        self.assertEqual(self.call("POST", f"{path}/bulk-delete",
+                                   json={"ids": [draft["id"], draft["id"]]}), {"deleted": 1})
+        self.assertEqual(len(self.call("GET", path)), 2)
+
+    def test_concurrent_sync_and_delete_choose_one_consistent_result(self):
+        path = "/api/transactions"
+        trade = self.sale(action="buy", shares=100, sync_portfolio=False)
+        for bulk in (False, True):
+            with self.subTest(bulk=bulk):
+                draft = self.call("POST", path, json=trade)
+                url = f"{path}/{draft['id']}"
+                start = Barrier(2)
+
+                def sync():
+                    start.wait(timeout=5)
+                    return self.request("POST", url + "/sync")
+
+                def delete():
+                    start.wait(timeout=5)
+                    if bulk:
+                        return self.request("POST", path + "/bulk-delete", json={"ids": [draft["id"]]})
+                    return self.request("DELETE", url)
+
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    sync_result, delete_result = (future.result() for future in
+                                                  (pool.submit(sync), pool.submit(delete)))
+                state = {row["id"]: row for row in self.call("GET", path)}
+                if sync_result.status_code == 200:
+                    self.assertEqual(delete_result.status_code, 409)
+                    self.assertEqual(delete_result.json()["code"], "SYNCED_TRANSACTION_IMMUTABLE")
+                    self.assertTrue(state[draft["id"]]["sync_portfolio"])
+                else:
+                    self.assertEqual((sync_result.status_code, delete_result.status_code), (404, 200))
+                    self.assertNotIn(draft["id"], state)
+                holdings = self.call("GET", "/api/portfolio")["holdings"]
+                self.assertEqual(sum(row["shares"] for row in holdings), len(state) * 100)
     def test_sell01_concurrent_new_sells_keep_only_one_success(self):
         self.seed_stock()
         responses = self.concurrent_calls("POST",
@@ -490,11 +542,12 @@ class Core(unittest.TestCase):
         self.call("POST", path, 422, headers={"Idempotency-Key": "not-a-uuid"}, json=self.sale())
         self.assertEqual(self.holding("sh600036")["shares"], 10)
         headers = {"Idempotency-Key": str(uuid4())}
-        first = self.call("POST", path, headers=headers, json=self.sale())
+        trade = self.sale(sync_portfolio=False)
+        first = self.call("POST", path, headers=headers, json=trade)
         self.call("DELETE", f"{path}/{first['id']}")
-        self.assertEqual(self.call("POST", path, headers=headers, json=self.sale()), first)
+        self.assertEqual(self.call("POST", path, headers=headers, json=trade), first)
         self.assertEqual(self.call("GET", path), [])
-        self.assertEqual(self.holding("sh600036")["shares"], 2)
+        self.assertEqual(self.holding("sh600036")["shares"], 10)
 
     def test_idem06_request_ids_are_namespaced_by_database_account(self):
         self.seed_stock()

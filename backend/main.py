@@ -55,7 +55,10 @@ app.add_middleware(
 
 @app.exception_handler(ApplicationError)
 async def use_case_error(_request: Request, error: ApplicationError):
-    return JSONResponse({"detail": error.detail}, status_code=error.status_code)
+    body = {"detail": error.detail}
+    if error.code:
+        body["code"] = error.code
+    return JSONResponse(body, status_code=error.status_code)
 
 
 app.add_middleware(workspace_access.WorkspaceScope)

@@ -78,6 +78,7 @@ with TestClient(app, base_url=BASE) as alice, patch("features.portfolio.service.
     checked(bob.delete(f"/api/watchlist/{watch['id']}"), 404)
     checked(bob.delete(f"/api/strategy/presets/{preset['id']}"), 404)
     checked(bob.delete(f"/api/transactions/{first['id']}"), 404)
+    checked(bob.post("/api/transactions/bulk-delete", json={"ids": [first["id"]]}), 404)
     assert "ALICE_ONLY" in ask(alice) and "ALICE_ONLY" not in ask(bob)
     history = "/api/assistant/conversations"
     thread = str(uuid4())

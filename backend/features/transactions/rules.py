@@ -1,5 +1,6 @@
 """Supported transaction directions and validation shared by every write path."""
 from datetime import date
+from typing import Annotated
 from decimal import Decimal
 from enum import Enum
 from math import isfinite
@@ -69,3 +70,9 @@ class TransactionBatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     transactions: list[TransactionCreate] = Field(min_length=1, max_length=100)
+
+
+class TransactionDeletionBatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ids: list[Annotated[int, Field(strict=True, gt=0)]] = Field(min_length=1, max_length=100)

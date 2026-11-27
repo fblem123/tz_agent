@@ -21,12 +21,14 @@ class Acceptance(unittest.TestCase):
         with browser.new_context(ignore_https_errors=True, **options) as context:
             page = context.new_page()
 
-            def read(path):
+            def account_request(method, path):
                 access = context.request.get(BASE + "/api/access")
                 self.assertEqual(access.status, 200)
-                response = context.request.get(BASE + path, headers={
+                return context.request.fetch(BASE + path, method=method, headers={
                     "X-Workspace-Session": access.json()["workspace_session"],
                 })
+            def read(path):
+                response = account_request("GET", path)
                 self.assertEqual(response.status, 200)
                 return response.json()
 
@@ -110,8 +112,27 @@ class Acceptance(unittest.TestCase):
             self.assertEqual(len(read("/api/transactions")), 1)
             equity()
 
+            dialog = open_trade()
+            fill_stock(dialog, 100, 10)
+            dialog.get_by_role("button", name=SUBMIT).click()
+            expect(dialog).not_to_be_visible()
+            protected = page.get_by_role("row").filter(has_text="已联动")
+            expect(protected).to_have_count(2)
+            expect(protected.get_by_role("button")).to_have_count(0)
+            expect(protected.get_by_text("已同步至持仓，不可直接编辑或删除")).to_have_count(2)
+            entries = read("/api/transactions")
+            second_id = max(row["id"] for row in entries)
+            blocked = account_request("DELETE", f"/api/transactions/{second_id}")
+            self.assertEqual(blocked.status, 409)
+            self.assertEqual(blocked.json()["code"], "SYNCED_TRANSACTION_IMMUTABLE")
+
+            def assert_protected_state():
+                self.assertEqual(read("/api/transactions"), entries)
+                self.assertEqual(read("/api/portfolio")["holdings"][0]["shares"], 200)
+
             page.reload()
-            expect(page.get_by_text("已联动", exact=True)).to_be_visible()
+            expect(protected).to_have_count(2)
+            assert_protected_state()
             page.get_by_role("button", name="退出登录").click()
             page.goto(BASE + "/?action=login")
             login = page.get_by_role("dialog", name="登录个人工作台")
@@ -120,9 +141,8 @@ class Acceptance(unittest.TestCase):
             login.get_by_role("button", name=SIGN_IN).click()
             expect(page.get_by_role("heading", name="持仓总览", exact=True)).to_be_visible()
             expect(page.get_by_text(SYMBOL, exact=True)).to_be_visible()
-            self.assertEqual(len(read("/api/transactions")), 1)
-            equity()
-            print(profile, "edit/delete unsynced trade, reload and relogin PASS", flush=True)
+            assert_protected_state()
+            print(profile, "unsynced edits, synced deletion rejection, reload and relogin PASS", flush=True)
 
     def test_desktop_and_mobile(self):
         with sync_playwright() as playwright:

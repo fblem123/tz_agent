@@ -8,7 +8,7 @@ from database import get_db
 from features.transactions import repository
 from features.transactions import service as transactions
 from shared.assets.types import AssetType
-from features.transactions.rules import TradeAction, TransactionBatch, TransactionCreate
+from features.transactions.rules import TradeAction, TransactionBatch, TransactionCreate, TransactionDeletionBatch
 
 router = APIRouter(prefix="/api/transactions", tags=["transactions"])
 RequestKey = Annotated[UUID, Header(alias="Idempotency-Key")]
@@ -34,6 +34,11 @@ def create_transaction(body: TransactionCreate, request_id: RequestKey, db: Sess
 @router.post("/import")
 def import_transactions(body: TransactionBatch, request_id: RequestKey, db: Session = Depends(get_db)):
     return transactions.import_transactions(db, body.transactions, request_id)
+
+
+@router.post("/bulk-delete")
+def delete_transactions(body: TransactionDeletionBatch, db: Session = Depends(get_db)):
+    return transactions.delete_transactions(db, body.ids)
 
 
 @router.put("/{tid}")

@@ -10,6 +10,7 @@ import {
   Space,
   DatePicker,
   Tag,
+  Typography,
   Popconfirm,
   message,
   Empty,
@@ -90,9 +91,14 @@ export default function Transactions() {
   }, [filters, refreshTick])
 
   const handleDelete = async (id: number) => {
-    await txApi.remove(id)
-    message.success('交易记录已删除')
-    load()
+    try {
+      await txApi.remove(id)
+      message.success('交易记录已删除')
+    } catch (error) {
+      message.error(apiErrorMessage(error, '删除失败'))
+    } finally {
+      void load(true)
+    }
   }
 
   const handleSync = async (id: number) => {
@@ -201,17 +207,17 @@ export default function Transactions() {
       align: 'right',
       width: 164,
       fixed: 'right',
-      render: (_, r) => (
-        <Space size={4}>
-          {!r.sync_portfolio && <>
+      render: (_, r) => r.sync_portfolio
+        ? <Typography.Text type="secondary" title="避免流水与持仓不一致">已同步至持仓，不可直接编辑或删除</Typography.Text>
+        : (
+          <Space size={4}>
             <Button size="small" type="link" onClick={() => openQuickTrade({ transaction: r })}>编辑</Button>
             <Button size="small" type="link" icon={<SyncOutlined />} onClick={() => handleSync(r.id)}>同步</Button>
-          </>}
-          <Popconfirm title="确认删除此条流水？（已同步持仓需在持仓页手动调整）" onConfirm={() => handleDelete(r.id)}>
-            <Button size="small" type="text" danger icon={<DeleteOutlined />} />
-          </Popconfirm>
-        </Space>
-      ),
+            <Popconfirm title="确认删除此条未同步流水？" onConfirm={() => handleDelete(r.id)}>
+              <Button size="small" type="text" danger icon={<DeleteOutlined />} aria-label="删除流水" />
+            </Popconfirm>
+          </Space>
+        ),
     },
   ]
 

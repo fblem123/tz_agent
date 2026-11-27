@@ -134,13 +134,21 @@ def create_transaction(db: Session, body: TransactionCreate, request_id):
                     lambda: _write_new_trade(db, body))
 
 
+def _require_unsynced(row):
+    if row.sync_portfolio:
+        raise ApplicationError(
+            409,
+            "已同步流水不可直接编辑或删除，避免流水与持仓不一致。",
+            code="SYNCED_TRANSACTION_IMMUTABLE",
+        )
+
+
 def edit_transaction(db: Session, tid: int, body: TransactionCreate, request_id):
     body = _normalize(body)
 
     def apply():
         row = repository.lock_transaction(db, tid)
-        if row.sync_portfolio:
-            raise ApplicationError(409, "已同步流水不可编辑，避免持仓与流水不一致。")
+        _require_unsynced(row)
         _check_or_sync_trade(db, body)
         for field, value in _transaction_fields(body).items():
             setattr(row, field, value)
@@ -173,9 +181,18 @@ def _normalize(body):
 
 
 def delete_transaction(db: Session, tid: int):
-    with repository.write_transaction(db):
-        repository.remove(db, repository.lock_transaction(db, tid))
+    delete_transactions(db, [tid])
     return {"ok": True}
+
+
+def delete_transactions(db: Session, ids: list[int]):
+    with repository.write_transaction(db):
+        rows = [repository.lock_transaction(db, tid) for tid in sorted(set(ids))]
+        for row in rows:
+            _require_unsynced(row)
+        for row in rows:
+            repository.remove(db, row)
+    return {"deleted": len(rows)}
 
 
 def sync_transaction(db: Session, tid: int, request_id):
