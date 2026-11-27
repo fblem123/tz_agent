@@ -13,7 +13,7 @@ READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotent
 
 
 async def query(operation, limit=5):
-    base = os.getenv("TZAGENT_URL", "https://tzagent.online").rstrip("/")
+    base = os.getenv("TZAGENT_URL", "https://agentzc.online").rstrip("/")
     token = os.getenv("TZAGENT_MCP_TOKEN", "")
     target = urlsplit(base)
     if not token:

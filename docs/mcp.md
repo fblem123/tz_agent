@@ -9,7 +9,7 @@ python3 -m venv .venv-mcp
 .venv-mcp/bin/pip install -r integrations/mcp/requirements.txt
 ```
 
-在客户端新增一个 stdio MCP 服务，命令为该环境中的 Python 绝对路径，唯一参数为 `integrations/mcp/server.py` 的绝对路径。用客户端的秘密管理功能向进程传递 `TZAGENT_MCP_TOKEN`。默认站点为 `https://tzagent.online`。自部署时设置 `TZAGENT_URL` 为受信的 HTTPS 站点源地址。
+在客户端新增一个 stdio MCP 服务，命令为该环境中的 Python 绝对路径，唯一参数为 `integrations/mcp/server.py` 的绝对路径。用客户端的秘密管理功能向进程传递 `TZAGENT_MCP_TOKEN`。默认站点为 `https://agentzc.online`。自部署时设置 `TZAGENT_URL` 为受信的 HTTPS 站点源地址。
 
 | 工具 | 作用 |
 | --- | --- |
