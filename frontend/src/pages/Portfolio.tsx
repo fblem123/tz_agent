@@ -2,7 +2,7 @@ import type { TableColumnsType } from 'antd'
 import type { Dayjs } from 'dayjs'
 import type { EChartsOption } from 'echarts'
 import type { Holding, HoldingInput, Portfolio as PortfolioData } from '../api/types'
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect, useMemo, useRef } from 'react'
 import {
   Table,
   Button,
@@ -43,7 +43,7 @@ const { Option } = Select
 const PALETTE = ['#2563eb', '#0ea5e9', '#8b5cf6', '#f59e0b', '#10b981', '#ec4899', '#64748b']
 
 export default function Portfolio() {
-  const { refreshTick, openAnalysis, isDark, privacyMode, togglePrivacy } = useWorkspace()
+  const { quoteRefreshTick, openAnalysis, isDark, privacyMode, togglePrivacy } = useWorkspace()
   const [data, setData] = useState<PortfolioData>({ holdings: [], summary: {} })
   const [loading, setLoading] = useState(false)
   const [seeding, setSeeding] = useState(false)
@@ -52,21 +52,29 @@ export default function Portfolio() {
   const [editItem, setEditItem] = useState<Holding | null>(null)
   const [form] = Form.useForm<Omit<HoldingInput, 'buy_date'> & { buy_date?: Dayjs }>()
 
+  const pending = useRef(false)
+  const latestRequest = useRef(0)
   const load = async (silent = false) => {
+    if (silent && pending.current) return
+    pending.current = true
+    const request = ++latestRequest.current
     if (!silent) setLoading(true)
     try {
       const res = await portfolioApi.list()
-      setData(res.data)
+      if (request === latestRequest.current) setData(res.data)
     } catch (e) {
       message.error('获取持仓失败: ' + (apiErrorMessage(e)))
     } finally {
-      if (!silent) setLoading(false)
+      if (request === latestRequest.current) {
+        pending.current = false
+        setLoading(false)
+      }
     }
   }
 
   useEffect(() => {
-    load(refreshTick > 0)
-  }, [refreshTick])
+    load(latestRequest.current > 0)
+  }, [quoteRefreshTick])
 
   const openAdd = () => {
     setEditItem(null)

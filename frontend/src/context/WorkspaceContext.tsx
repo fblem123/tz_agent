@@ -20,8 +20,9 @@ function useWorkspaceState() {
   })
 
   const [refreshTick, setRefreshTick] = useState(0)
+  const [quoteRefreshTick, setQuoteRefreshTick] = useState(0)
   const [lastRefresh, setLastRefresh] = useState(() => new Date())
-  const [autoRefresh, setAutoRefresh] = useState(false)
+  const [autoRefresh, setAutoRefresh] = useState(() => localStorage.getItem('tz_auto_refresh') !== '0')
 
   // 全局共用行情深度分析抽屉状态
   const [drawerTarget, setDrawerTarget] = useState<AssetInput | null>(null)
@@ -53,19 +54,29 @@ function useWorkspaceState() {
     })
   }, [])
 
-  const triggerRefresh = useCallback(() => {
+  const refreshQuotes = useCallback(() => {
     setLastRefresh(new Date())
-    setRefreshTick((t) => t + 1)
+    setQuoteRefreshTick((tick) => tick + 1)
   }, [])
 
+  const triggerRefresh = useCallback(() => {
+    refreshQuotes()
+    setRefreshTick((tick) => tick + 1)
+  }, [refreshQuotes])
+
   useEffect(() => {
-    if (!autoRefresh) return undefined
-    const timer = setInterval(() => {
-      setLastRefresh(new Date())
-      setRefreshTick((t) => t + 1)
-    }, 15000)
-    return () => clearInterval(timer)
-  }, [autoRefresh])
+    localStorage.setItem('tz_auto_refresh', autoRefresh ? '1' : '0')
+    if (!autoRefresh) return
+    const refreshIfVisible = () => {
+      if (!document.hidden) refreshQuotes()
+    }
+    const timer = window.setInterval(refreshIfVisible, 5000)
+    document.addEventListener('visibilitychange', refreshIfVisible)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', refreshIfVisible)
+    }
+  }, [autoRefresh, refreshQuotes])
 
   const openAnalysis = useCallback((target: AnalysisTarget) => {
     if (!target?.code) return
@@ -104,6 +115,7 @@ function useWorkspaceState() {
     siderCollapsed,
     toggleSider,
     refreshTick,
+    quoteRefreshTick,
     lastRefresh,
     autoRefresh,
     setAutoRefresh,

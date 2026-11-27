@@ -123,7 +123,7 @@ def process_credentials(action, data, client, key):
         return None
 
     password = data.get("password")
-    minimum = 12 if action == "register" else 1
+    minimum = 8 if action == "register" else 1
     if not isinstance(password, str) or not minimum <= len(password) <= 128:
         raise ApplicationError(422, f"密码长度需要在 {minimum} 至 128 个字符之间。")
     try:

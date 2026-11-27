@@ -1,5 +1,5 @@
 import type { MarketIndex } from '../api/types'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { marketApi } from '../api/client'
 import { useWorkspace } from '../context/WorkspaceContext'
 import { ChangePill } from './Formatters'
@@ -12,26 +12,32 @@ const FALLBACK_INDICES = [
 ]
 
 export default function MarketTickerBar() {
-  const { refreshTick, openAnalysis } = useWorkspace()
+  const { quoteRefreshTick, openAnalysis } = useWorkspace()
   const [indices, setIndices] = useState<MarketIndex[]>(FALLBACK_INDICES)
 
+  const pending = useRef(false)
+  const mounted = useRef(false)
   useEffect(() => {
-    let cancelled = false
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+  useEffect(() => {
     const load = async () => {
+      if (pending.current) return
+      pending.current = true
       try {
         const res = await marketApi.indices()
-        if (!cancelled && Array.isArray(res.data) && res.data.length > 0) {
+        if (mounted.current && Array.isArray(res.data) && res.data.length > 0) {
           setIndices(res.data)
         }
       } catch {
-        // 静默忽略网络异常，保留占位
+        // 静默忽略网络异常，保留已有行情
+      } finally {
+        pending.current = false
       }
     }
     load()
-    return () => {
-      cancelled = true
-    }
-  }, [refreshTick])
+  }, [quoteRefreshTick])
 
   return (
     <div className="market-ticker-bar">

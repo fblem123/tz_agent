@@ -142,7 +142,8 @@ export default function WorkspaceLogin({ initialMode, onClose, onSuccess }: {
               <Input autoComplete="one-time-code" inputMode="numeric" maxLength={6} />
             </Form.Item>
           </>}
-          <Form.Item label="密码" name="password" rules={[{ required: true, min: registering ? 12 : 1 }]}>
+          <Form.Item label="密码" name="password" rules={[{ required: true, min: registering ? 8 : 1,
+            message: registering ? "请输入至少 8 个字符的密码。" : "请输入密码。" }]}>
             <Input.Password autoComplete={registering ? 'new-password' : 'current-password'}
               maxLength={legacy ? 256 : 128} />
           </Form.Item>

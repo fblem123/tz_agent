@@ -131,7 +131,7 @@ export default function App() {
           <div className="sider-footer">
             <Tooltip
               placement="right"
-              title={siderCollapsed ? `${market.text} · 更新于 ${lastRefresh.toLocaleTimeString('zh-CN', { hour12: false })}` : ''}
+              title={siderCollapsed ? `${market.text} · 刷新于 ${lastRefresh.toLocaleTimeString('zh-CN', { hour12: false })}` : ''}
             >
               <div className="market-badge">
                 <span className={`status-dot ${market.open ? 'open' : 'closed'}`} />
@@ -141,7 +141,7 @@ export default function App() {
                       {market.text}
                     </span>
                     <span className="num-mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                      更新于 {lastRefresh.toLocaleTimeString('zh-CN', { hour12: false })}
+                      刷新于 {lastRefresh.toLocaleTimeString('zh-CN', { hour12: false })}
                     </span>
                   </div>
                 )}
@@ -182,7 +182,7 @@ export default function App() {
                   />
                 </Tooltip>
 
-                <Tooltip title="开启后每 15 秒静默刷新大盘与持仓行情，不重置滚动位置">
+                <Tooltip title="页面可见时每 5 秒刷新指数、持仓和自选行情，实际更新时间取决于行情源">
                   <div
                     style={{
                       display: 'inline-flex',
@@ -196,8 +196,8 @@ export default function App() {
                       border: '1px solid var(--border-subtle)',
                     }}
                   >
-                    <span className="app-control-label">15s 轮询</span>
-                    <Switch aria-label="每 15 秒刷新行情" size="small" checked={autoRefresh} onChange={setAutoRefresh} />
+                    <span className="app-control-label">5s 轮询</span>
+                    <Switch aria-label="每 5 秒刷新行情" size="small" checked={autoRefresh} onChange={setAutoRefresh} />
                   </div>
                 </Tooltip>
 

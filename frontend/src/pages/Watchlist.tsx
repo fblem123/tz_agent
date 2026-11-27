@@ -1,6 +1,6 @@
 import type { TableColumnsType } from 'antd'
 import type { AssetInput, WatchItem } from '../api/types'
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect, useMemo, useRef } from 'react'
 import {
   Table,
   Button,
@@ -30,7 +30,7 @@ import AssetAutoComplete from '../components/AssetAutoComplete'
 const { Option } = Select
 
 export default function Watchlist() {
-  const { refreshTick, openAnalysis, openQuickTrade } = useWorkspace()
+  const { quoteRefreshTick, openAnalysis, openQuickTrade } = useWorkspace()
   const [data, setData] = useState<WatchItem[]>([])
   const [loading, setLoading] = useState(false)
   const [typeFilter, setTypeFilter] = useState('all')
@@ -38,21 +38,29 @@ export default function Watchlist() {
   const [modalOpen, setModalOpen] = useState(false)
   const [form] = Form.useForm<AssetInput>()
 
+  const pending = useRef(false)
+  const latestRequest = useRef(0)
   const load = async (silent = false) => {
+    if (silent && pending.current) return
+    pending.current = true
+    const request = ++latestRequest.current
     if (!silent) setLoading(true)
     try {
       const res = await watchApi.list()
-      setData(res.data || [])
+      if (request === latestRequest.current) setData(res.data || [])
     } catch {
       message.error('获取自选列表失败')
     } finally {
-      if (!silent) setLoading(false)
+      if (request === latestRequest.current) {
+        pending.current = false
+        setLoading(false)
+      }
     }
   }
 
   useEffect(() => {
-    load(refreshTick > 0)
-  }, [refreshTick])
+    load(latestRequest.current > 0)
+  }, [quoteRefreshTick])
 
   const handleAdd = async () => {
     try {

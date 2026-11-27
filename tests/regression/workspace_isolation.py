@@ -139,7 +139,7 @@ with TestClient(app, base_url=BASE) as alice, patch("features.portfolio.service.
     send_code = register + "/code"
     native_login = "/internal/workspace/login/account"
     address = "new.user@example.org"
-    credentials = {"email": "New.User@Example.ORG", "password": "fixture-long-password"}
+    credentials = {"email": "New.User@Example.ORG", "password": "eight-8!"}
     smtp_config = {
         "WORKSPACE_SMTP_HOST": "smtp.example.org", "WORKSPACE_SMTP_FROM": "sender@example.org",
         "WORKSPACE_SMTP_USERNAME": "sender@example.org", "WORKSPACE_SMTP_PASSWORD": "fixture",
@@ -159,7 +159,7 @@ with TestClient(app, base_url=BASE) as alice, patch("features.portfolio.service.
         code = mail.call_args.args[2]
         wrong = "012345" if code != "012345" else "012346"
         checked(bob.post(send_code, headers=proxy, json=credentials), 429)
-        checked(bob.post(register, headers=proxy, json={**credentials, "password": "short", "code": code}), 422)
+        checked(bob.post(register, headers=proxy, json={**credentials, "password": "seven-7", "code": code}), 422)
         checked(bob.post(register, headers=proxy, json={**credentials, "code": wrong}), 422)
         with engine.connect() as conn:
             assert conn.scalar(text("SELECT attempts FROM workspace_auth.email_codes")) == 1

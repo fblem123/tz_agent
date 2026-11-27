@@ -213,16 +213,16 @@ class Browser(unittest.TestCase):
         self.assertEqual(code_request.value.post_data_json, {"email": "new@example.com"})
         expect(dialog.get_by_role("button", name=re.compile("秒后可重发"))).to_be_disabled()
         dialog.get_by_label("邮箱验证码").fill("012345")
-        dialog.get_by_label("密码", exact=True).fill("fixture-long-password")
+        dialog.get_by_label("密码", exact=True).fill("eight-8!")
         dialog.get_by_label("确认密码").fill("different-password")
         submit = dialog.get_by_role("button", name=re.compile(r"^注\s*册$"))
         submit.click()
         expect(dialog.get_by_text("两次输入的密码不一致。")).to_be_visible()
-        dialog.get_by_label("确认密码").fill("fixture-long-password")
+        dialog.get_by_label("确认密码").fill("eight-8!")
         with self.page.expect_request("**/login/register") as request:
             submit.click()
         self.assertEqual(request.value.post_data_json, {
-            "email": "new@example.com", "code": "012345", "password": "fixture-long-password",
+            "email": "new@example.com", "code": "012345", "password": "eight-8!",
         })
         expect(self.page.get_by_role("button", name="退出登录")).to_be_visible()
 
@@ -502,9 +502,15 @@ class Browser(unittest.TestCase):
         self.page.reload()
         expect(self.page.locator("html")).to_have_attribute("data-theme", "dark")
         self.page.clock.install()
-        self.page.get_by_role("switch", name="每 15 秒刷新行情").click()
-        with self.page.expect_request("**/api/market/indices"):
-            self.page.clock.fast_forward(15000)
+        switch = self.page.get_by_role("switch", name="每 5 秒刷新行情")
+        expect(switch).to_be_checked()
+        switch.click()
+        switch.click()
+        with self.page.expect_request("**/api/market/indices"), self.page.expect_request("**/api/portfolio"):
+            self.page.clock.fast_forward(5000)
+        switch.click()
+        self.page.reload()
+        expect(switch).not_to_be_checked()
 
 
 if __name__ == "__main__":
