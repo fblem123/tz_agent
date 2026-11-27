@@ -63,15 +63,22 @@ async def fetch_fund(code: str) -> Optional[Dict]:
             return None
 
         history = await fetch_fund_history(norm, 2)
-        latest = history[0] if history else {}
-        nav_date = parts[8].strip() or latest.get("date", "")
+        nav_date = parts[8].strip()
+        if re.fullmatch(r"\d{8}", nav_date):
+            nav_date = f"{nav_date[:4]}-{nav_date[4:6]}-{nav_date[6:]}"
+        # A return is only paired with the NAV for the same date.
+        matching = next((i for i, row in enumerate(history) if row["date"] == nav_date), None)
+        latest = history[matching] if matching is not None else {}
+        previous = history[matching + 1] if matching is not None and matching + 1 < len(history) else {}
         data = {
             "code": norm,
             "name": parts[1].strip(),
             "nav_date": nav_date,
             "nav": nav,
             "est_nav": nav,
-            "est_change_pct": float(latest.get("change_pct") or 0),
+            "est_change_pct": latest.get("change_pct"),
+            "previous_nav_date": previous.get("date"),
+            "previous_nav": previous.get("nav"),
             "est_time": nav_date,
         }
         _fund_cache.set(f"f:{norm}", data)

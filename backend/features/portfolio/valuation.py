@@ -4,6 +4,8 @@ import math
 import re
 from datetime import datetime, timedelta, timezone
 
+from features.portfolio import repository
+from features.portfolio.fund_valuation import daily_profit, nav_pair
 from shared.assets.types import AssetType
 from shared.assets.codes import normalize_asset_code
 
@@ -52,22 +54,21 @@ def _value_fund(holding, quote, _as_of):
     cost = amount / factor if amount is not None and factor and factor > 0 else None
     if amount is None or not quote:
         return None, cost, None, None, None
-    change = _number(quote.get("est_change_pct"), minimum=None)
-    day_profit = amount * change / 100 if change is not None else None
     profit = amount - cost if cost is not None else None
-    return amount, cost, day_profit, profit, rate if cost is not None else None
+    return amount, cost, None, profit, rate if cost is not None else None
 
 
 HANDLERS = {AssetType.STOCK: _value_stock, AssetType.FUND: _value_fund}
 
 
-def _row(holding, market, as_of):
+def _row(holding, market, as_of, evidence=None, actions=()):
     kind = holding.type
     code = normalize_asset_code(kind, holding.code)
     quote = market.get(kind, {}).get(code) or {}
     quote = {key: None if isinstance(value, float) and not math.isfinite(value) else value
              for key, value in quote.items()}
     timestamp = None
+    period = None
     missing = []
     quote_status = "missing"
     value = cost = day_profit = profit = rate = None
@@ -87,21 +88,32 @@ def _row(holding, market, as_of):
         value, cost, day_profit, profit, rate = HANDLERS[kind](
             holding, quote if quote_status == "available" else {}, as_of,
         )
-        if timestamp and kind == AssetType.FUND:
-            timestamp = timestamp.date()
+        if kind == AssetType.FUND:
+            if timestamp:
+                timestamp = timestamp.date()
+            period = nav_pair(quote)
+            if quote_status == "available":
+                day_profit = daily_profit(evidence, quote, actions) if evidence is None or evidence.code == code else None
+            if day_profit is None:
+                missing.append("fund_period_evidence")
     else:
         source = None
         missing.append("asset_type")
     value = _rounded(value)
     if value is None:
         missing.append("value")
-        day_profit = profit = rate = None
+        profit = rate = None
+        if kind != AssetType.FUND:
+            day_profit = None
     return {
         "id": holding.id, "type": kind, "code": code, "name": holding.name or quote.get("name") or code,
         "holding_amount": _number(holding.holding_amount, None), "yield_rate": _number(holding.yield_rate, None),
         "shares": _number(holding.shares, None), "cost_price": _number(holding.cost_price, None),
         "buy_date": holding.buy_date.isoformat() if holding.buy_date else None,
         "market": quote, "current_value": value, "cost_amount": _rounded(cost),
+        "fund_amount_basis": "registered_snapshot" if kind == AssetType.FUND else None,
+        "fund_nav_date": timestamp.isoformat() if kind == AssetType.FUND and timestamp else None,
+        "fund_previous_nav_date": period[1].isoformat() if period else None,
         "day_profit": _rounded(day_profit), "total_profit": _rounded(profit), "profit_rate": _rounded(rate),
         "valuation_status": "available" if value is not None else "unsupported_type" if source is None else "missing",
         "quote_status": quote_status, "quote_source": source if quote else None,
@@ -121,7 +133,17 @@ async def load_valuations(holdings, fetch_stocks, fetch_funds):
     stocks, funds = await asyncio.gather(fetch(AssetType.STOCK, fetch_stocks), fetch(AssetType.FUND, fetch_funds))
     as_of = datetime.now(timezone.utc)
     market = {AssetType.STOCK: stocks, AssetType.FUND: funds}
-    return as_of.isoformat(), [_row(holding, market, as_of) for holding in holdings]
+    keys = {}
+    for row in holdings:
+        if row.type == AssetType.FUND and (pair := nav_pair(funds.get(normalize_asset_code(row.type, row.code), {}))):
+            keys[row.id] = pair[0]
+    evidence = await repository.fund_periods(list(keys.items()))
+    activity = await repository.fund_period_activity(evidence)
+    rows = []
+    for row in holdings:
+        key = (row.id, keys.get(row.id))
+        rows.append(_row(row, market, as_of, evidence.get(key), activity.get(key, ())))
+    return as_of.isoformat(), rows
 
 
 def summarize_valuations(rows):
@@ -135,11 +157,27 @@ def summarize_valuations(rows):
         row["weight_pct"] = _rounded(value / total_assets * 100) if value is not None and total_assets else None
 
     missing = sum(row["current_value"] is None for row in rows)
+    stock_rows = [row for row in rows if row.get("type") == AssetType.STOCK]
+    fund_rows = [row for row in rows if row.get("type") == AssetType.FUND]
+    by_date = {}
+    for row in fund_rows:
+        quote_date = row.get("quote_time")
+        if quote_date:
+            by_date.setdefault(quote_date, []).append(row)
+    fund_periods = []
+    for date, items in sorted(by_date.items(), reverse=True):
+        known = sum(row["day_profit"] is not None for row in items)
+        count = len(fund_rows) - known
+        fund_periods.append({"nav_date": date, "profit": total(items, "day_profit"),
+                             "missing_count": count, "incomplete": count > 0})
+
     summary = {
         "total_assets": total_assets, "total_cost": total(rows, "cost_amount"),
-        "total_profit": total(rows, "total_profit"), "today_profit": total(rows, "day_profit"),
+        "total_profit": total(rows, "total_profit"), "today_profit": total(stock_rows, "day_profit") if stock_rows or not rows else None,
         "unvalued_count": missing, "valued_count": len(rows) - missing,
-        "unvalued_today_count": sum(row["day_profit"] is None for row in rows),
+        "unvalued_today_count": sum(row["day_profit"] is None for row in stock_rows),
+        "fund_daily_by_date": fund_periods,
+        "fund_daily_missing_count": sum(row["day_profit"] is None for row in fund_rows),
         "unvalued_profit_count": sum(row["total_profit"] is None for row in rows),
         "valuation_status": "missing" if rows and missing == len(rows) else "partial" if missing else "complete",
     }
@@ -149,6 +187,8 @@ def summarize_valuations(rows):
     summary["total_profit_rate"] = _rounded(profit / basis * 100) if basis and profit is not None else None
     for kind in AssetType:
         items = [row for row in rows if row["type"] == kind]
-        for suffix, field in (("today", "day_profit"), ("total", "total_profit"), ("assets", "current_value")):
+        for suffix, field in (("total", "total_profit"), ("assets", "current_value")):
             summary[f"{kind}_{suffix}"] = total(items, field)
+    summary["stock_today"] = summary["today_profit"]
+    summary["fund_today"] = None if fund_rows else 0
     return summary

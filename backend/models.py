@@ -39,6 +39,18 @@ class Holding(Base):
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
 
 
+class FundPeriod(Base):
+    __tablename__ = "fund_periods"
+
+    holding_id = Column(Integer, primary_key=True)
+    nav_date = Column(Date, primary_key=True)
+    previous_nav_date = Column(Date, nullable=False)
+    code = Column(String(20), nullable=False)
+    nav = Column(String(32), nullable=False)
+    previous_nav = Column(String(32), nullable=False)
+    evidence = Column(JSON, nullable=False)
+
+
 class Transaction(Base):
     __tablename__ = "transactions"
     __table_args__ = (

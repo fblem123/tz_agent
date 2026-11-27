@@ -60,8 +60,28 @@ export interface Holding extends HoldingRecord {
   weight_pct?: Amount
   cost_amount?: Amount
   profit_rate?: Amount
+  quote_status?: "available" | "missing" | "stale"
+  fund_nav_date?: string | null
+  fund_previous_nav_date?: string | null
   day_profit?: Amount
   total_profit?: Amount
+}
+
+export interface FundPeriodInput {
+  nav_date: string
+  previous_nav_date: string
+  confirmed: true
+  basis: 'opening_amount' | 'closing_amount' | 'shares'
+  amount?: number
+  opening_shares?: number
+  closing_shares?: number
+  flows: {
+    action: 'subscription' | 'redemption'
+    effective_date: string
+    shares: number
+    amount: number
+    fee: number
+  }[]
 }
 
 export interface Portfolio {
@@ -73,6 +93,8 @@ export interface Portfolio {
   >> & {
     unvalued_count?: number
     unvalued_today_count?: number
+    fund_daily_by_date?: { nav_date: string; profit: Amount; missing_count: number; incomplete: boolean }[]
+    fund_daily_missing_count?: number
     unvalued_profit_count?: number
     valuation_status?: 'complete' | 'partial' | 'missing'
   }

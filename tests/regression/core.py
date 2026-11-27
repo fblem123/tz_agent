@@ -21,7 +21,7 @@ os.environ.update(DATABASE_URL=os.environ.get("CORE_REGRESSION_DATABASE_URL") or
 from database import SessionLocal, engine, init_db  # noqa: E402
 from main import app  # noqa: E402
 from features.transactions.service import ACCOUNT_ID, _market_today, _sync_to_portfolio  # noqa: E402
-from models import Holding, StrategyPreset, Transaction, TransactionRequest, WatchItem  # noqa: E402
+from models import FundPeriod, Holding, StrategyPreset, Transaction, TransactionRequest, WatchItem  # noqa: E402
 from shared.assets.codes import normalize_fund_code, normalize_stock_code  # noqa: E402
 from features.portfolio.valuation import CHINA_TIME, summarize_valuations  # noqa: E402
 from features.market.analysis import analyze_fund, analyze_stock  # noqa: E402
@@ -48,7 +48,7 @@ class Core(unittest.TestCase):
 
     def setUp(self):
         with SessionLocal() as db:
-            for table in (TransactionRequest, Holding, WatchItem, StrategyPreset, Transaction):
+            for table in (TransactionRequest, FundPeriod, Holding, WatchItem, StrategyPreset, Transaction):
                 db.query(table).delete()
             db.commit()
 
@@ -134,7 +134,7 @@ class Core(unittest.TestCase):
         self.assertEqual(snapshot["summary"]["total_assets"], 2000)
         self.assertEqual(snapshot["summary"]["total_profit"], 200)
         self.assertEqual(self.holding("sh600036")["weight_pct"], 60)
-        self.assertEqual(self.holding("000001")["day_profit"], 16)
+        self.assertIsNone(self.holding("000001")["day_profit"])
         self.call("PUT", f"/api/portfolio/{item['id']}", json={"shares": 50})
         self.assertEqual(self.holding("sh600036")["current_value"], 600)
         self.call("DELETE", f"/api/portfolio/{item['id']}")
@@ -651,6 +651,82 @@ class Core(unittest.TestCase):
         })
         self.assertIn("第 3 行", response["detail"])
         self.assertEqual(self.holding("sh600036")["shares"], 3)
+
+    def test_fund_period_requires_evidence_and_separates_nav_dates(self):
+        today = datetime.now(CHINA_TIME).date()
+
+        def pair(end, start, current, previous):
+            return {"nav_date": end.isoformat(), "previous_nav_date": start.isoformat(),
+                    "nav": current, "previous_nav": previous}
+
+        yesterday = today - timedelta(days=1)
+        earlier = today - timedelta(days=2)
+        stale = today - timedelta(days=8)
+        feeds = {"000001": pair(today, yesterday, 1.1, 1.0),
+                 "000002": pair(today, yesterday, .9, 1.0),
+                 "000003": pair(yesterday, earlier, 1.0, 1.0),
+                 "000004": {"nav_date": today.isoformat(), "est_change_pct": 10},
+                 "000005": pair(stale, stale - timedelta(days=1), 1.1, 1.0)}
+        ids = {}
+        for code in feeds:
+            entry = self.call("POST", "/api/portfolio", json={"type": "fund", "code": code,
+                              "holding_amount": 110, "yield_rate": 0})
+            ids[code] = entry["id"]
+        with patch("features.portfolio.service.fetch_funds", AsyncMock(return_value=feeds)):
+            self.assertIsNone(self.holding("000001")["day_profit"])
+            self.assertEqual(self.holding("000001")["fund_amount_basis"], "registered_snapshot")
+            self.assertIsNone(self.holding("000004")["day_profit"])
+            self.assertEqual(self.holding("000005")["quote_status"], "stale")
+
+            def save(code, basis, amount, status=200):
+                quote = feeds[code]
+                return self.call("PUT", f"/api/portfolio/{ids[code]}/fund-period", status, json={
+                    "basis": basis, "amount": amount, "confirmed": True,
+                    "nav_date": quote["nav_date"], "previous_nav_date": quote["previous_nav_date"],
+                })
+
+            save("000001", "closing_amount", 110)
+            self.assertEqual(self.holding("000001")["day_profit"], 10)
+            save("000002", "opening_amount", 100)
+            self.assertEqual(self.holding("000002")["day_profit"], -10)
+            save("000003", "closing_amount", 100)
+            self.assertEqual(self.holding("000003")["day_profit"], 0)
+            save("000005", "opening_amount", 100, 409)
+            summary = self.call("GET", "/api/portfolio")["summary"]
+            self.assertIsNone(summary["today_profit"])
+            self.assertIsNone(summary["fund_today"])
+            self.assertEqual(summary["fund_daily_missing_count"], 2)
+            self.assertEqual(summary["fund_daily_by_date"][:2], [
+                {"nav_date": today.isoformat(), "profit": 0, "missing_count": 3, "incomplete": True},
+                {"nav_date": yesterday.isoformat(), "profit": 0, "missing_count": 4, "incomplete": True},
+            ])
+            # A restatement invalidates the stored pair rather than carrying forward stale evidence.
+            feeds["000001"]["nav"] = 1.2
+            self.assertIsNone(self.holding("000001")["day_profit"])
+
+    def test_fund_period_confirmed_subscription_redemption_and_fees(self):
+        today = datetime.now(CHINA_TIME).date().isoformat()
+        prior = (datetime.now(CHINA_TIME).date() - timedelta(days=1)).isoformat()
+        feeds = {"000001": {"nav_date": today, "previous_nav_date": prior, "nav": 1.1, "previous_nav": 1}}
+        entry = self.call("POST", "/api/portfolio", json={"type": "fund", "code": "000001",
+                          "holding_amount": 143, "yield_rate": 0})
+        url = f"/api/portfolio/{entry['id']}/fund-period"
+        base = {"nav_date": today, "previous_nav_date": prior, "basis": "shares",
+                "opening_shares": 100, "closing_shares": 130, "confirmed": True}
+        self.call("POST", "/api/transactions", json={"type": "fund", "code": "000001",
+                  "date": today, "action": "buy", "amount": 56})
+        subscription = {"action": "subscription", "effective_date": today, "shares": 50, "amount": 55, "fee": 1}
+        redemption = {"action": "redemption", "effective_date": today, "shares": 20, "amount": 22, "fee": .5}
+        with patch("features.portfolio.service.fetch_funds", AsyncMock(return_value=feeds)):
+            self.call("PUT", url, 422, json={**base, "basis": "closing_amount", "amount": 143,
+                                            "opening_shares": None, "closing_shares": None})
+            self.call("PUT", url, 422, json={**base, "flows": [subscription]})
+            self.call("PUT", url, 422, json={**base, "flows": [subscription, {**redemption, "effective_date": prior}]})
+            self.call("PUT", url, json={**base, "flows": [subscription, redemption]})
+            self.assertEqual(self.holding("000001")["day_profit"], 8.5)
+            self.call("DELETE", f"/api/portfolio/{entry['id']}")
+            with SessionLocal() as db:
+                self.assertEqual(db.query(FundPeriod).count(), 0)
 
     def test_asset02_mix_valued_missing_and_real_zero(self):
         for item in ({"type": "stock", "code": "600036", "shares": 10, "cost_price": 8},

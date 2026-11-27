@@ -10,7 +10,7 @@ import McpAccess from '../components/McpAccess'
 const AssistantKnowledge = lazy(() => import('../components/AssistantKnowledge'))
 
 const suggestions = ['我当前占比最高的五个持仓是什么？', '哪些持仓没有最新行情？', '按行业汇总我的仓位。']
-const fieldLabels = { asset_type: '资产类型', price: '价格', nav: '净值', quote_time: '行情时间', value: '估值', industry: '行业' }
+const fieldLabels = { asset_type: '资产类型', price: '价格', nav: '净值', quote_time: '行情时间', value: '估值', fund_period_evidence: '基金收益依据', industry: '行业' }
 const quoteLabels = { available: '可用', missing: '缺失', stale: '过旧' }
 
 type MissingField = keyof typeof fieldLabels

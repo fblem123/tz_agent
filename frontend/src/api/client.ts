@@ -1,6 +1,6 @@
 import axios from 'axios'
 import type {
-  AssetInput, AssetSearchResult, AssetType, DailyRecommendations, FundAnalysis, HoldingInput, HoldingRecord,
+  AssetInput, AssetSearchResult, AssetType, DailyRecommendations, FundAnalysis, FundPeriodInput, HoldingInput, HoldingRecord,
   KnowledgeDocument, KnowledgeDocumentInput, KnowledgeDocumentSummary, MarketIndex, Portfolio, Quote, ScreenQuery, ScreenResult, StockAnalysis, StrategyAlgorithms, StrategyPreset,
   Transaction, TransactionFilters, TransactionInput, WatchItem, WatchRecord,
 } from './types'
@@ -42,6 +42,7 @@ export const portfolioApi = {
   create: (data: HoldingInput) => api.post<HoldingRecord>('/portfolio', data),
   update: (id: number, data: Partial<Omit<HoldingInput, 'type' | 'code'>>) => api.put<HoldingRecord>(`/portfolio/${id}`, data),
   remove: (id: number) => api.delete<{ ok: boolean }>(`/portfolio/${id}`),
+  saveFundPeriod: (id: number, data: FundPeriodInput) => api.put<{ ok: boolean }>(`/portfolio/${id}/fund-period`, data),
   seedDemo: () => api.post<{ added: number }>('/portfolio/demo'),
   exportCsv: () => api.get<Blob>('/portfolio/export/csv', { responseType: 'blob' }),
   import: (file: File) => {

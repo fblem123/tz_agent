@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 
 from database import get_db
 from features.portfolio import service
-from features.portfolio.schemas import HoldingCreate, HoldingUpdate
+from features.portfolio.schemas import FundPeriodInput, HoldingCreate, HoldingUpdate
 
 router = APIRouter(prefix="/api/portfolio", tags=["portfolio"])
 
@@ -22,6 +22,11 @@ def create_holding(body: HoldingCreate, db: Session = Depends(get_db)):
 @router.put("/{holding_id}")
 def update_holding(holding_id: int, body: HoldingUpdate, db: Session = Depends(get_db)):
     return service.update_holding(holding_id, body, db)
+
+
+@router.put("/{holding_id}/fund-period")
+async def save_fund_period(holding_id: int, body: FundPeriodInput):
+    return await service.save_fund_period(holding_id, body)
 
 
 @router.delete("/{holding_id}")

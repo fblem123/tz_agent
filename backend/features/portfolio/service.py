@@ -1,6 +1,7 @@
+import asyncio
 import csv
 import io
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from math import isfinite
 from typing import Optional
 
@@ -8,9 +9,11 @@ import chardet
 from shared.errors import ApplicationError
 from sqlalchemy.orm import Session
 
+from database import workspace_session
 from features.portfolio import repository
+from features.portfolio.fund_valuation import covers_ledger, nav_pair
 from features.portfolio.schemas import HoldingCreate, HoldingUpdate
-from features.portfolio.valuation import load_valuations, summarize_valuations
+from features.portfolio.valuation import CHINA_TIME, QUOTE_MAX_AGE, load_valuations, summarize_valuations
 from integrations.market.funds import fetch_funds
 from integrations.market.stocks import fetch_stocks
 from shared.assets.codes import normalize_asset_code
@@ -87,10 +90,38 @@ def update_holding(holding_id: int, body: HoldingUpdate, db: Session):
 
 
 def delete_holding(holding_id: int, db: Session):
-    h = repository.get(db, holding_id)
-    if not h:
-        raise ApplicationError(404, "持仓不存在")
-    repository.remove(db, h)
+    with write_assets(db, "holdings", 409, "持仓正在更新，请重试。"):
+        h = repository.get(db, holding_id, lock=True)
+        if not h:
+            raise ApplicationError(404, "持仓不存在")
+        repository.remove(db, h)
+    return {"ok": True}
+
+
+async def save_fund_period(holding_id, body):
+    holdings = await repository.snapshot(holding_id=holding_id)
+    if not holdings or holdings[0].type != AssetType.FUND:
+        raise ApplicationError(404, "基金持仓不存在。")
+    code = holdings[0].code
+    quotes = await fetch_funds([code])
+    pair = nav_pair(quotes.get(code, {}))
+    now = datetime.now(CHINA_TIME)
+    if (not pair or pair[0] > now.date()
+            or now - datetime.combine(pair[0] + timedelta(days=1), datetime.min.time(), CHINA_TIME) > QUOTE_MAX_AGE):
+        raise ApplicationError(409, "当前和前一净值缺失或已过期，暂不能核算。")
+    if pair[:2] != (body.nav_date, body.previous_nav_date):
+        raise ApplicationError(409, "净值期间已更新，请刷新行情后重新核对。")
+
+    def save():
+        with workspace_session() as db, write_assets(db, "holdings", 409, "持仓正在更新，请重试。"):
+            holding = repository.get(db, holding_id, lock=True)
+            if not holding or holding.type != AssetType.FUND or holding.code != code:
+                raise ApplicationError(404, "基金持仓不存在。")
+            if not covers_ledger(body, repository.fund_activity(db, code, pair[1], pair[0])):
+                raise ApplicationError(422, "期间确认记录未涵盖账本中的申赎，或该期间有现金分红，暂不能核算。")
+            repository.save_fund_period(db, holding, body, pair)
+
+    await asyncio.to_thread(save)
     return {"ok": True}
 
 

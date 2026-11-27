@@ -37,6 +37,8 @@ class Browser(unittest.TestCase):
         self.mcp_enabled = False
         self.workspace_guest = False
         self.missing_valuation = False
+        self.fund_period_fixture = False
+        self.fund_period_saved = False
         self.trade_keys = []
         self.trade_payloads = []
         self.sync_keys = []
@@ -91,6 +93,20 @@ class Browser(unittest.TestCase):
                                       "model_configured": True, "mcp_enabled": self.mcp_enabled},
             "/api/mcp/token": {"token": "mcp-browser-fixture", "expires_at": 2000000000},
         }
+        if self.fund_period_fixture and path == "/api/portfolio" and method == "GET":
+            profit = 10 if self.fund_period_saved else None
+            return route.fulfill(json={
+                "holdings": [{"id": 2, "code": "110011", "name": "回归基金", "type": "fund", "market": {},
+                              "valuation_status": "available", "quote_status": "available",
+                              "current_value": 110, "fund_nav_date": "2026-11-26", "fund_previous_nav_date": "2026-11-25",
+                              "day_profit": profit}],
+                "summary": {"total_assets": 110, "today_profit": None, "fund_daily_missing_count": 1,
+                            "fund_daily_by_date": [{"nav_date": "2026-11-26", "profit": profit,
+                                                   "missing_count": 1, "incomplete": True}]},
+            })
+        if self.fund_period_fixture and path == "/api/portfolio/2/fund-period" and method == "PUT":
+            self.fund_period_saved = True
+            return route.fulfill(json={"ok": True})
         if path == "/api/portfolio" and method == "GET" and self.missing_valuation:
             if self.missing_valuation == "partial":
                 return route.fulfill(json={
@@ -442,6 +458,24 @@ class Browser(unittest.TestCase):
         expect(self.page.get_by_text("已估值资产小计", exact=True)).to_be_visible()
         expect(self.page.get_by_text(re.compile(r"基金 —$"))).to_be_visible()
         expect(self.page.get_by_role("row").filter(has_text="回归基金").get_by_text("暂缺估值", exact=True)).to_be_visible()
+
+    def test_fund_nav_period_entry_and_incomplete_subtotal(self):
+        self.fund_period_fixture = True
+        self.visit("/portfolio", "持仓总览")
+        panel = self.page.get_by_role("region", name="基金净值日收益")
+        expect(panel.get_by_text("2026-11-26：暂缺 · 不完整，1 只缺失或净值日期不同")).to_be_visible()
+        self.page.get_by_role("button", name="收益依据").click()
+        dialog = self.page.get_by_role("dialog", name=re.compile("基金收益依据"))
+        dialog.get_by_label("期末金额（元）").fill("110")
+        dialog.get_by_role("checkbox").check()
+        with self.page.expect_request("**/api/portfolio/2/fund-period") as saved:
+            dialog.get_by_role("button", name="保存收益依据").click()
+        assert saved.value.post_data_json == {
+            "basis": "closing_amount", "amount": 110, "confirmed": True,
+            "nav_date": "2026-11-26", "previous_nav_date": "2026-11-25", "flows": [],
+        }
+        expect(panel.get_by_text("+¥10.00", exact=True)).to_be_visible()
+        expect(panel.get_by_text(re.compile("不完整，1 只"))).to_be_visible()
 
     def test_ui06_assistant_sign_in_and_sse(self):
         self.authenticated = False

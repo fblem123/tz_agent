@@ -37,6 +37,7 @@ import { apiErrorMessage, portfolioApi } from '../api/client'
 import { useWorkspace } from '../context/WorkspaceContext'
 import { ChangePill, SignedMoney, MoneyText, AssetIdentity } from '../components/Formatters'
 import AssetAutoComplete from '../components/AssetAutoComplete'
+import FundPeriodDialog from '../components/FundPeriodDialog'
 
 const { Option } = Select
 
@@ -49,6 +50,7 @@ export default function Portfolio() {
   const [seeding, setSeeding] = useState(false)
   const [tabFilter, setTabFilter] = useState('all')
   const [modalOpen, setModalOpen] = useState(false)
+  const [fundPeriod, setFundPeriod] = useState<Holding | null>(null)
   const [editItem, setEditItem] = useState<Holding | null>(null)
   const [form] = Form.useForm<Omit<HoldingInput, 'buy_date'> & { buy_date?: Dayjs }>()
 
@@ -393,12 +395,17 @@ export default function Portfolio() {
       ),
     },
     {
-      title: '当日盈亏',
+      title: '当日 / 净值期盈亏',
       dataIndex: 'day_profit',
       align: 'right',
       width: 125,
       sorter: (a, b) => (a.day_profit || 0) - (b.day_profit || 0),
-      render: (v) => <SignedMoney value={v} strong />,
+      render: (v, row) => row.type === 'fund' ? (
+        <div>
+          {v == null ? <span className="text-muted">暂缺</span> : <SignedMoney value={v} strong />}
+          {row.fund_nav_date && <div className="text-muted">{row.fund_nav_date}</div>}
+        </div>
+      ) : <SignedMoney value={v} strong />,
     },
     {
       title: '持有总盈亏',
@@ -443,6 +450,9 @@ export default function Portfolio() {
           <Tooltip title="编辑持仓">
             <Button type="text" size="small" icon={<EditOutlined />} onClick={() => openEdit(r)} />
           </Tooltip>
+          {r.type === 'fund' && r.quote_status === 'available' && r.fund_nav_date && r.fund_previous_nav_date && (
+            <Button type="link" size="small" onClick={() => setFundPeriod(r)}>收益依据</Button>
+          )}
           <Popconfirm title="确认删除该条持仓？" onConfirm={() => handleDelete(r.id)}>
             <Button type="text" size="small" danger icon={<DeleteOutlined />} />
           </Popconfirm>
@@ -515,11 +525,11 @@ export default function Portfolio() {
 
         <div className="kpi-card">
           <div className="kpi-label">
-            <span>{summary.unvalued_today_count ? '已知今日盈亏小计' : '今日预估盈亏'}</span>
+            <span>{summary.unvalued_today_count ? '已知股票今日盈亏小计' : '股票今日盈亏'}</span>
             <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>盘中动态计算</span>
           </div>
           <div className={`kpi-value num-mono ${(summary.today_profit || 0) >= 0 ? 'text-up' : 'text-down'}`}>
-            {summary.today_profit == null && holdings.length ? '暂缺数据' : privacyMode
+            {summary.today_profit == null ? '暂缺数据' : privacyMode
               ? `${(summary.today_profit || 0) >= 0 ? '+' : '-'}¥ ****`
               : `${(summary.today_profit || 0) >= 0 ? '+' : '-'}¥${Math.abs(
                   summary.today_profit || 0
@@ -528,14 +538,11 @@ export default function Portfolio() {
                   maximumFractionDigits: 2,
                 })}`}
           </div>
-          <div className="kpi-foot">
-            <span>
-              股票 <SignedMoney value={summary.stock_today} />
-            </span>
-            <span>
-              基金 <SignedMoney value={summary.fund_today} />
-            </span>
-          </div>
+          {funds.length > 0 && (
+            <div className="kpi-foot">
+              <span>基金按净值日核算，{summary.fund_daily_missing_count ?? funds.length} 只暂缺</span>
+            </div>
+          )}
         </div>
 
         <div className="kpi-card">
@@ -697,6 +704,21 @@ export default function Portfolio() {
         </div>
       )}
 
+      {funds.length > 0 && (
+        <section className="kpi-card" aria-label="基金净值日收益">
+          <h3>基金净值日收益</h3>
+          {!summary.fund_daily_by_date?.length && <p>基金净值或收益依据暂缺</p>}
+          {summary.fund_daily_by_date?.map((group) => (
+            <div key={group.nav_date}>
+              {group.nav_date}：{group.profit == null ? '暂缺' : <SignedMoney value={group.profit} />}
+              {group.incomplete && ` · 不完整，${group.missing_count} 只缺失或净值日期不同`}
+            </div>
+          ))}
+        </section>
+      )}
+      {fundPeriod && <FundPeriodDialog holding={fundPeriod} onClose={() => setFundPeriod(null)}
+        onSaved={() => { setFundPeriod(null); void load() }} />}
+
       {/* 新增 / 编辑持仓弹窗 */}
       <Modal
         title={editItem ? '编辑持仓记录' : '新增持仓标的'}
@@ -738,7 +760,7 @@ export default function Portfolio() {
 
           {watchType === 'fund' && (
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-              <Form.Item name="holding_amount" label="当前持有金额（元）" rules={[{ required: true }]}>
+              <Form.Item name="holding_amount" label="登记金额（元）" tooltip="台账快照，日收益需另行确认净值期间与金额时点" rules={[{ required: true }]}>
                 <InputNumber style={{ width: '100%' }} min={0} precision={2} placeholder="如 10000.00" />
               </Form.Item>
               <Form.Item name="yield_rate" label="当前持有收益率（%）" rules={[{ required: true }]}>
