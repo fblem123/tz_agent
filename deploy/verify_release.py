@@ -117,10 +117,11 @@ def main():
     assert status == 403
     status, _, _ = check(base, "/internal/workspace-login")
     assert status == 404
-    status, headers, _ = check(base, "/login/register/code", "POST", data=b"{}")
-    assert status == (503 if paused else 422)
-    if not paused:
-        assert headers["Cache-Control"] == "no-store"
+    for path in ("/login/register/code", "/login/reset/code", "/login/reset"):
+        status, headers, _ = check(base, path, "POST", data=b"{}")
+        assert status == (503 if paused else 422), path
+        if not paused:
+            assert headers["Cache-Control"] == "no-store", path
     status, _, _ = check(base, "/mcp/portfolio?operation=top_weights")
     assert status == 401
     print(f"Verified {len(current)} current and {len(previous)} previous asset references, public navigation, and private APIs.")

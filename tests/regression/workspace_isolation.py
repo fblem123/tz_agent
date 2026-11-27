@@ -160,6 +160,7 @@ with TestClient(app, base_url=BASE) as alice, patch("features.portfolio.service.
         wrong = "012345" if code != "012345" else "012346"
         checked(bob.post(send_code, headers=proxy, json=credentials), 429)
         checked(bob.post(register, headers=proxy, json={**credentials, "password": "seven-7", "code": code}), 422)
+        checked(bob.post(register, headers=proxy, json={**credentials, "password": "x" * 13, "code": code}), 422)
         checked(bob.post(register, headers=proxy, json={**credentials, "code": wrong}), 422)
         with engine.connect() as conn:
             assert conn.scalar(text("SELECT attempts FROM workspace_auth.email_codes")) == 1
@@ -174,6 +175,28 @@ with TestClient(app, base_url=BASE) as alice, patch("features.portfolio.service.
         checked(bob.post(native_login, headers=proxy, json={**credentials, "password": "invalid"}), 401)
         checked(bob.post(native_login, headers=proxy, json={**credentials, "email": address}), 204)
         assert checked(bob.get("/api/access"))["workspace_session"] != nonce
+
+        reset = "/internal/workspace/login/reset"
+        old_cookie = bob.cookies.get("tz_workspace_session")
+        mail_count = mail.call_count
+        checked(bob.post(reset + "/code", headers=proxy, json={"email": "unknown@example.org"}), 204)
+        assert mail.call_count == mail_count
+        checked(bob.post(reset + "/code", headers=proxy, json=credentials), 204)
+        reset_code = mail.call_args.args[2]
+        assert mail.call_args.kwargs == {"reset": True}
+        checked(bob.post(reset + "/code", headers=proxy, json=credentials), 204)
+        assert mail.call_count == mail_count + 1
+        replacement = {**credentials, "password": "Ab3./qw12345", "code": reset_code}
+        checked(bob.post(register, headers=proxy, json=replacement), 422)
+        checked(bob.post(reset, headers=proxy, json={**replacement, "password": "x" * 13}), 422)
+        checked(bob.post(reset, headers=proxy, json=replacement), 204)
+        checked(bob.post(reset, headers=proxy, json=replacement), 422)
+        checked(bob.get("/api/access", headers={"Cookie": f"tz_workspace_session={old_cookie}"}), 403)
+        checked(bob.post(native_login, headers=proxy, json=credentials), 401)
+        checked(bob.post(native_login, headers=proxy, json={k: replacement[k] for k in ("email", "password")}), 204)
+        reset_nonce = checked(bob.get("/api/access"))["workspace_session"]
+        assert checked(bob.get("/api/portfolio", headers={"X-Workspace-Session": reset_nonce}))["holdings"] == []
+
 
         for email, failure in (("expired@example.org", "expired"), ("locked@example.org", "locked")):
             checked(bob.post(send_code, headers=proxy, json={"email": email}), 204)

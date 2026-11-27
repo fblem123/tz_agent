@@ -28,7 +28,7 @@ agentzc.online {
         }
 
         @account {
-            path /login/account /login/register /login/register/code
+            path /login/account /login/register /login/register/code /login/reset /login/reset/code
             method POST
         }
         handle @account {

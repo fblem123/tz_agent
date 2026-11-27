@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Alert, Button, ConfigProvider, Form, Input, Modal, Space } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
 
-export type LoginMode = 'account' | 'register' | 'legacy'
+export type LoginMode = 'account' | 'register' | 'reset' | 'legacy'
 
 type Credentials = {
   identifier: string
@@ -30,6 +30,8 @@ export default function WorkspaceLogin({ initialMode, onClose, onSuccess }: {
   const [cooldownUntil, setCooldownUntil] = useState(0)
   const [secondsLeft, setSecondsLeft] = useState(0)
   const registering = loginMode === 'register'
+  const resetting = loginMode === 'reset'
+  const verifying = registering || resetting
   const legacy = loginMode === 'legacy'
 
   useEffect(() => {
@@ -47,6 +49,8 @@ export default function WorkspaceLogin({ initialMode, onClose, onSuccess }: {
     form.resetFields()
     setLoginError('')
     setCodeMessage('')
+    setCooldownUntil(0)
+    setSecondsLeft(0)
     setLoginMode(mode)
   }
 
@@ -58,14 +62,14 @@ export default function WorkspaceLogin({ initialMode, onClose, onSuccess }: {
     try {
       const { identifier } = await form.validateFields(['identifier']).catch(() => ({ identifier: '' }))
       if (!identifier) return
-      const response = await fetch('/login/register/code', {
+      const response = await fetch(`/login/${loginMode}/code`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: identifier.trim() }),
       })
       if (response.status === 204) {
         setCooldownUntil(Date.now() + 60_000)
         setSecondsLeft(60)
-        setCodeMessage('如果邮箱可注册，验证码已发送，请查收。')
+        setCodeMessage(resetting ? '如果该邮箱已注册，你将收到重置验证码。' : '如果邮箱可注册，验证码已发送，请查收。')
       } else {
         setLoginError(await responseMessage(response, '验证码发送失败，请稍后重试。'))
       }
@@ -77,7 +81,7 @@ export default function WorkspaceLogin({ initialMode, onClose, onSuccess }: {
   }
 
   async function signIn({ identifier, password, code, confirmation }: Credentials) {
-    if (registering && password !== confirmation) {
+    if (verifying && password !== confirmation) {
       setLoginError('两次输入的密码不一致。')
       return
     }
@@ -91,14 +95,19 @@ export default function WorkspaceLogin({ initialMode, onClose, onSuccess }: {
         const authorization = btoa(Array.from(credentials, (byte) => String.fromCharCode(byte)).join(''))
         response = await fetch('/login', { method: 'POST', headers: { Authorization: `Basic ${authorization}` } })
       } else {
-        const payload = registering ? { email: account, password, code }
+        const payload = verifying ? { email: account, password, code }
           : account.includes('@') ? { email: account, password } : { username: account, password }
         response = await fetch(`/login/${loginMode}`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
         })
       }
       if (response.status === 204) {
-        onSuccess()
+        if (resetting) {
+          changeLoginMode('account')
+          setCodeMessage('密码已重置，请使用新密码登录。')
+        } else {
+          onSuccess()
+        }
         return
       }
       setLoginError(legacy
@@ -113,25 +122,25 @@ export default function WorkspaceLogin({ initialMode, onClose, onSuccess }: {
 
   return (
     <ConfigProvider locale={zhCN}>
-      <Modal title={registering ? '注册个人工作台' : '登录个人工作台'} open footer={null} destroyOnClose
+      <Modal title={resetting ? '重置密码' : registering ? '注册个人工作台' : '登录个人工作台'} open footer={null} destroyOnClose
         onCancel={onClose}>
         <Form form={form} key={loginMode} layout="vertical" onFinish={signIn} preserve={false}
           onValuesChange={(changed: Partial<Credentials>) => {
-            if (registering && 'identifier' in changed) {
+            if (verifying && 'identifier' in changed) {
               form.setFieldValue('code', undefined)
               setCodeMessage('')
             }
           }}>
           {loginError && <Alert type="error" message={loginError} showIcon />}
           {codeMessage && <Alert type="success" message={codeMessage} showIcon role="status" />}
-          <Form.Item label={registering ? '邮箱' : legacy ? '用户名' : '邮箱或用户名'} name="identifier"
-            rules={registering
+          <Form.Item label={verifying ? '邮箱' : legacy ? '用户名' : '邮箱或用户名'} name="identifier"
+            rules={verifying
               ? [{ required: true, type: 'email', transform: (value: string | undefined) => value?.trim(), message: '请填写有效的邮箱地址。' }]
               : [{ required: true, whitespace: true }]}>
-            <Input type={registering ? 'email' : 'text'} autoComplete={registering ? 'email' : 'username'}
+            <Input type={verifying ? 'email' : 'text'} autoComplete={verifying ? 'email' : 'username'}
               maxLength={legacy ? 128 : 254} disabled={codeSending} />
           </Form.Item>
-          {registering && <>
+          {verifying && <>
             <Form.Item>
               <Button loading={codeSending} disabled={loginPending || secondsLeft > 0} onClick={() => void sendCode()}>
                 {secondsLeft > 0 ? `${secondsLeft} 秒后可重发` : '发送验证码'}
@@ -142,17 +151,20 @@ export default function WorkspaceLogin({ initialMode, onClose, onSuccess }: {
               <Input autoComplete="one-time-code" inputMode="numeric" maxLength={6} />
             </Form.Item>
           </>}
-          <Form.Item label="密码" name="password" rules={[{ required: true, min: registering ? 8 : 1,
-            message: registering ? "请输入至少 8 个字符的密码。" : "请输入密码。" }]}>
-            <Input.Password autoComplete={registering ? 'new-password' : 'current-password'}
+          <Form.Item label={resetting ? '新密码' : '密码'} name="password" rules={[
+            { required: true, message: '请输入密码。' },
+            ...(verifying ? [{ min: 8, max: 12, message: '请输入 8 至 12 个字符的密码。' }] : []),
+          ]}>
+            <Input.Password autoComplete={verifying ? 'new-password' : 'current-password'}
               maxLength={legacy ? 256 : 128} />
           </Form.Item>
-          {registering && <Form.Item label="确认密码" name="confirmation" rules={[{ required: true }]}>
+          {verifying && <Form.Item label="确认密码" name="confirmation" rules={[{ required: true }]}>
             <Input.Password autoComplete="new-password" maxLength={128} />
           </Form.Item>}
           <Space wrap>
-            <Button htmlType="submit" type="primary" loading={loginPending} disabled={codeSending}>{registering ? '注册' : '登录'}</Button>
+            <Button htmlType="submit" type="primary" loading={loginPending} disabled={codeSending}>{resetting ? '重置密码' : registering ? '注册' : '登录'}</Button>
             {loginMode !== 'account' && <Button type="link" disabled={loginPending || codeSending} onClick={() => changeLoginMode('account')}>账号登录</Button>}
+            {loginMode === 'account' && <Button type="link" disabled={loginPending} onClick={() => changeLoginMode('reset')}>忘记密码</Button>}
             {loginMode === 'account' && <Button type="link" disabled={loginPending} onClick={() => changeLoginMode('legacy')}>原有账号登录</Button>}
           </Space>
         </Form>

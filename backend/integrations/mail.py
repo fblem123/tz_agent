@@ -43,15 +43,16 @@ class MailSettings:
         return cls(host, port, mode, sender, username, password)
 
 
-def send_verification_code(settings, address, code):
+def send_verification_code(settings, address, code, *, reset=False):
     if not mail_slots.acquire(blocking=False):
         raise ApplicationError(503, "发送服务繁忙，请稍后重试。")
     try:
         message = EmailMessage()
-        message["Subject"] = "智仓工作台注册验证码"
+        purpose = "密码重置" if reset else "注册"
+        message["Subject"] = f"智仓工作台{purpose}验证码"
         message["From"] = settings.sender
         message["To"] = address
-        message.set_content(f"你的注册验证码是 {code}，10 分钟内有效。请勿将验证码告知他人。")
+        message.set_content(f"你的{purpose}验证码是 {code}，10 分钟内有效。请勿将验证码告知他人。")
         tls = ssl.create_default_context()
         if settings.mode == "ssl":
             connection = smtplib.SMTP_SSL(settings.host, settings.port, timeout=8, context=tls)

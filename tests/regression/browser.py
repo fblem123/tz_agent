@@ -55,7 +55,7 @@ class Browser(unittest.TestCase):
         if urlsplit(request.url).netloc != urlsplit(BASE).netloc:
             return route.abort()
         path = urlsplit(request.url).path
-        if path == "/login/register/code" and request.method == "POST":
+        if path in ("/login/register/code", "/login/reset/code", "/login/reset") and request.method == "POST":
             return route.fulfill(status=204)
         if path in ("/login/register", "/login/account") and request.method == "POST":
             self.workspace_guest = False
@@ -225,6 +225,24 @@ class Browser(unittest.TestCase):
             "email": "new@example.com", "code": "012345", "password": "eight-8!",
         })
         expect(self.page.get_by_role("button", name="退出登录")).to_be_visible()
+
+    def test_password_reset_returns_to_login(self):
+        self.workspace_guest = True
+        self.page.goto(BASE + "/?action=login", wait_until="domcontentloaded")
+        self.page.get_by_role("button", name="忘记密码").click()
+        dialog = self.page.get_by_role("dialog", name="重置密码")
+        dialog.get_by_label("邮箱", exact=True).fill("existing@example.com")
+        with self.page.expect_request("**/login/reset/code"):
+            dialog.get_by_role("button", name="发送验证码").click()
+        dialog.get_by_label("邮箱验证码").fill("012345")
+        dialog.get_by_label("新密码", exact=True).fill("Ab3./qw12345")
+        dialog.get_by_label("确认密码").fill("Ab3./qw12345")
+        with self.page.expect_request("**/login/reset") as request:
+            dialog.get_by_role("button", name="重置密码").click()
+        assert request.value.post_data_json["code"] == "012345"
+        login = self.page.get_by_role("dialog", name="登录个人工作台")
+        expect(login.get_by_text("密码已重置，请使用新密码登录。")).to_be_visible()
+        expect(login.get_by_label("密码", exact=True)).to_have_value("")
 
     def test_ui18_mobile_cover_opens_the_workspace_for_an_existing_session(self):
         self.page.set_viewport_size({"width": 390, "height": 844})

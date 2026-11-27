@@ -17,7 +17,8 @@ hash_slots = BoundedSemaphore(2)
 CODE_TTL = 600
 RESEND_WAIT = 60
 CODE_ATTEMPTS = 5
-RATE_LIMITS = {"login": (40, 12), "register": (15, 12), "send-code": (20, 5)}
+RATE_LIMITS = {"login": (40, 12), "register": (15, 12), "send-code": (20, 5),
+               "reset": (15, 12), "reset-code": (20, 5)}
 
 
 def check_rate(client, account, action):
@@ -45,31 +46,39 @@ def open_account(username, password, client):
     expected = row.password_hash if row else b"\0" * 32
     if not hmac.compare_digest(digest(password, salt), expected) or row is None:
         raise ApplicationError(401, "邮箱、用户名或密码错误。")
-    return row.identity
+    return row.identity, row.session_version
 
 
-def email_code_hash(key, email, code):
-    return hmac.digest(key.encode(), f"signup-email:{email}:{code}".encode(), "sha256")
+def email_code_hash(key, email, code, *, reset=False):
+    purpose = "reset-email" if reset else "signup-email"
+    return hmac.digest(key.encode(), f"{purpose}:{email}:{code}".encode(), "sha256")
 
 
-def send_signup_code(email, client, key):
+def challenge_address(email, *, reset):
+    address = f"reset:{email}" if reset else email
+    return hashlib.sha256(address.encode()).hexdigest()
+
+
+def send_code(email, client, key, *, reset):
     settings = MailSettings.load()
-    check_rate(client, email, "send-code")
+    check_rate(client, email, "reset-code" if reset else "send-code")
     if email in os.getenv("WORKSPACE_RESERVED_USERS", "").lower().split(","):
         return
-    address_hash = hashlib.sha256(email.encode()).hexdigest()
+    address_hash = challenge_address(email, reset=reset)
     code = f"{secrets.randbelow(1_000_000):06d}"
-    code_hash = email_code_hash(key, email, code)
+    code_hash = email_code_hash(key, email, code, reset=reset)
     now = int(time.time())
     params = {"address": address_hash, "hash": code_hash, "now": now}
-    needed, reserved = repository.reserve_code(email, params, now - CODE_TTL, now - RESEND_WAIT)
+    needed, reserved = repository.reserve_code(email, params, now - CODE_TTL, now - RESEND_WAIT, reset=reset)
     if not needed:
         return
     if not reserved:
+        if reset:
+            return
         raise ApplicationError(429, "请在上次发送 60 秒后重试。")
 
     try:
-        send_verification_code(settings, email, code)
+        send_verification_code(settings, email, code, reset=reset)
     except ApplicationError:
         # Release only this send's reservation so a failed delivery can be retried.
         repository.clear_reservation(params)
@@ -77,19 +86,23 @@ def send_signup_code(email, client, key):
     repository.mark_sent(params)
 
 
-def register_account(email, password, code, client, key):
-    check_rate(client, email, "register")
-    address = hashlib.sha256(email.encode()).hexdigest()
+def save_verified_password(email, password, code, client, key, *, reset):
+    check_rate(client, email, "reset" if reset else "register")
+    address = challenge_address(email, reset=reset)
     identity = None
     with repository.registration() as conn:
         challenge = repository.lock_challenge(conn, address)
         if (challenge and challenge.sent and challenge.issued_at + CODE_TTL > time.time()
                 and challenge.attempts < CODE_ATTEMPTS):
-            if hmac.compare_digest(challenge.code_hash, email_code_hash(key, email, code)):
+            if hmac.compare_digest(challenge.code_hash, email_code_hash(key, email, code, reset=reset)):
                 salt = secrets.token_bytes(16)
-                identity = repository.insert_account(conn, email, secrets.token_hex(32), salt, digest(password, salt))
-                if identity is not None:
-                    initialize_workspace(identity, conn)
+                password_hash = digest(password, salt)
+                if reset:
+                    identity = repository.update_password(conn, email, salt, password_hash)
+                else:
+                    identity = repository.insert_account(conn, email, secrets.token_hex(32), salt, password_hash)
+                    if identity is not None:
+                        initialize_workspace(identity, conn)
                 repository.consume_code(conn, address)
             else:
                 repository.record_invalid_code(conn, address)
@@ -118,22 +131,23 @@ def process_credentials(action, data, client, key):
         if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{2,31}", identifier):
             raise ApplicationError(422, "请填写有效的邮箱或用户名。")
 
-    if action == "code":
-        send_signup_code(identifier, client, key)
+    if action in {"register-code", "reset-code"}:
+        send_code(identifier, client, key, reset=action == "reset-code")
         return None
 
     password = data.get("password")
-    minimum = 8 if action == "register" else 1
-    if not isinstance(password, str) or not minimum <= len(password) <= 128:
-        raise ApplicationError(422, f"密码长度需要在 {minimum} 至 128 个字符之间。")
+    minimum, maximum = (1, 128) if action == "account" else (8, 12)
+    if not isinstance(password, str) or not minimum <= len(password) <= maximum:
+        raise ApplicationError(422, f"密码长度需要在 {minimum} 至 {maximum} 个字符之间。")
     try:
         password.encode()
     except UnicodeEncodeError:
         raise ApplicationError(422, "密码包含无效字符。") from None
 
-    if action == "register":
+    if action in {"register", "reset"}:
         code = data.get("code")
         if not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code):
             raise ApplicationError(422, "请输入六位邮箱验证码。")
-        return register_account(identifier, password, code, client, key)
+        identity = save_verified_password(identifier, password, code, client, key, reset=action == "reset")
+        return (identity, 0) if action == "register" else None
     return open_account(identifier, password, client)

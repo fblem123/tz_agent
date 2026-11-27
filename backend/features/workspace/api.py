@@ -12,6 +12,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 
 from database import WORKSPACE_ISOLATION, workspace_id
+from features.workspace import repository
 from features.workspace.accounts import bootstrap_identity, process_credentials
 from features.workspace.session import session_key, sign
 
@@ -20,10 +21,10 @@ COOKIE = "tz_workspace_session"
 SESSION_TTL = 8 * 60 * 60
 
 
-def issue_session(key, identity=None, *, redirect=False):
+def issue_session(key, identity=None, *, redirect=False, version=0):
     payload = f"{int(time.time()) + SESSION_TTL}.{secrets.token_hex(16)}"
     if identity:
-        payload = f"{identity}.{payload}"
+        payload = f"{identity}.{version}.{payload}" if version else f"{identity}.{payload}"
     headers = {"Cache-Control": "no-store"}
     response = (RedirectResponse("/portfolio", status_code=303, headers=headers) if redirect else
                 Response(status_code=204, headers=headers))
@@ -45,6 +46,8 @@ def login(request: Request, x_tzagent_login_secret: str = Header(default=""),
 @router.post("/workspace/login/account")
 @router.post("/workspace/login/register")
 @router.post("/workspace/login/register/code")
+@router.post("/workspace/login/reset")
+@router.post("/workspace/login/reset/code")
 async def account(request: Request, x_tzagent_login_secret: str = Header(default=""),
                   x_tzagent_auth_client: str = Header(default="")):
     key = session_key()
@@ -70,11 +73,15 @@ async def account(request: Request, x_tzagent_login_secret: str = Header(default
     except (ValueError, TypeError):
         raise HTTPException(422, "请填写有效的账号信息。") from None
 
-    action = request.url.path.rsplit("/", 1)[-1]
-    identity = await run_in_threadpool(process_credentials, action, data, x_tzagent_auth_client, key)
-    if action == "code":
+    segments = request.url.path.split("/")
+    action = f"{segments[-2]}-code" if segments[-1] == "code" else segments[-1]
+    result = await run_in_threadpool(process_credentials, action, data, x_tzagent_auth_client, key)
+    if action == "reset":
+        return logout()
+    if result is None:
         return Response(status_code=204, headers={"Cache-Control": "no-store"})
-    return issue_session(key, identity)
+    identity, version = result
+    return issue_session(key, identity, version=version)
 
 
 def session_identity(request):
@@ -82,15 +89,17 @@ def session_identity(request):
     cookie = request.cookies.get(COOKIE, "")
     if key and cookie.isascii() and len(cookie) <= 200:
         parts = cookie.split(".")
-        expected = 4 if WORKSPACE_ISOLATION else 3
-        if len(parts) == expected:
+        expected = (4, 5) if WORKSPACE_ISOLATION else (3,)
+        if len(parts) in expected:
             identity = parts[0] if WORKSPACE_ISOLATION else "owner"
             expires, nonce, signature = parts[-3:]
             if expires.isdecimal() and len(nonce) == 32 and int(expires) > time.time():
                 if WORKSPACE_ISOLATION and not re.fullmatch(r"[0-9a-f]{64}", identity):
                     return None
                 if hmac.compare_digest(signature, sign(key, ".".join(parts[:-1]))):
-                    return identity
+                    version = parts[1] if len(parts) == 5 else "0"
+                    if not WORKSPACE_ISOLATION or version == str(repository.session_version(identity)):
+                        return identity
     return None
 
 
@@ -119,7 +128,7 @@ class WorkspaceScope:
         if not WORKSPACE_ISOLATION or scope["type"] != "http" or not scope["path"].startswith("/api/"):
             return await self.app(scope, receive, send)
         request = Request(scope)
-        identity = session_identity(request)
+        identity = await run_in_threadpool(session_identity, request)
         if not identity:
             response = JSONResponse({"detail": "请先登录个人工作台。"}, status_code=403)
             return await response(scope, receive, send)

@@ -17,6 +17,9 @@ def initialize_accounts():
             )
         """)
         conn.exec_driver_sql("""
+            ALTER TABLE workspace_auth.accounts ADD COLUMN IF NOT EXISTS session_version bigint NOT NULL DEFAULT 0
+        """)
+        conn.exec_driver_sql("""
             CREATE TABLE IF NOT EXISTS workspace_auth.attempts (
                 scope text PRIMARY KEY,
                 window_start bigint NOT NULL,
@@ -56,13 +59,14 @@ def record_attempts(window, scopes):
 def credentials(username):
     with engine.connect() as conn:
         return conn.execute(text("""
-            SELECT identity, salt, password_hash FROM workspace_auth.accounts WHERE username = :username
+            SELECT identity, salt, password_hash, session_version FROM workspace_auth.accounts WHERE username = :username
         """), {"username": username}).one_or_none()
 
 
-def reserve_code(email, params, cutoff, resend_after):
+def reserve_code(email, params, cutoff, resend_after, *, reset=False):
     with engine.begin() as conn:
-        if conn.scalar(text("SELECT 1 FROM workspace_auth.accounts WHERE username = :email"), {"email": email}):
+        exists = conn.scalar(text("SELECT 1 FROM workspace_auth.accounts WHERE username = :email"), {"email": email})
+        if bool(exists) != reset:
             return False, False
         conn.execute(text("DELETE FROM workspace_auth.email_codes WHERE issued_at <= :cutoff"), {"cutoff": cutoff})
         reserved = conn.scalar(text("""
@@ -120,3 +124,17 @@ def consume_code(conn, address):
 def record_invalid_code(conn, address):
     conn.execute(text("UPDATE workspace_auth.email_codes SET attempts = attempts + 1 WHERE address_hash = :address"),
                  {"address": address})
+
+
+def update_password(conn, email, salt, password_hash):
+    return conn.scalar(text("""
+        UPDATE workspace_auth.accounts
+        SET salt = :salt, password_hash = :password_hash, session_version = session_version + 1
+        WHERE username = :email RETURNING identity
+    """), {"email": email, "salt": salt, "password_hash": password_hash})
+
+
+def session_version(identity):
+    with engine.connect() as conn:
+        return conn.scalar(text("SELECT session_version FROM workspace_auth.accounts WHERE identity = :identity"),
+                           {"identity": identity}) or 0
