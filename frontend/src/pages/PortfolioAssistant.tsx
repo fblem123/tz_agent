@@ -305,7 +305,13 @@ export default function PortfolioAssistant() {
               <summary>[{source.id}] {source.title}{source.heading && ` · ${source.heading}`} · 第 {source.start_line}
                 {source.end_line !== source.start_line ? `–${source.end_line}` : ''} 行</summary>
               <small>{source.filename}</small>
-              <p>{source.excerpt}</p>
+              <p>{source.quote && source.excerpt.includes(source.quote) ? (
+                <>
+                  {source.excerpt.slice(0, source.excerpt.indexOf(source.quote))}
+                  <mark>{source.quote}</mark>
+                  {source.excerpt.slice(source.excerpt.indexOf(source.quote) + source.quote.length)}
+                </>
+              ) : source.excerpt}</p>
             </details>
           ))}
         </section>

@@ -1,0 +1,16 @@
+[
+  {"id":"weight","question":"没有行情的持仓会不会计入仓位占比的分母？","file":"持仓估值.md","evidence":"不计入分母"},
+  {"id":"weight_alias","question":"算配置比例时，报价断档的资产怎么处理？","file":"持仓估值.md","evidence":"不计入分母"},
+  {"id":"fund","question":"场外基金估值要用什么数据？","file":"持仓估值.md","evidence":"有效净值"},
+  {"id":"retry","question":"提交交易后响应丢失，重试时是否需要换 Idempotency-Key？","file":"交易处理.md","evidence":"使用原来的"},
+  {"id":"retry_alias","question":"下单网络断了，防重号还沿用旧的吗？","file":"交易处理.md","evidence":"使用原来的"},
+  {"id":"conflict","question":"同一个防重号用不同的交易内容提交会怎样？","file":"交易处理.md","evidence":"HTTP 409"},
+  {"id":"formats","question":"资料库支持哪些文件格式？","file":"资料问答.md","evidence":"Markdown"},
+  {"id":"citation","question":"答案的出处怎么定位到原稿？","file":"资料问答.md","evidence":"行号范围"},
+  {"id":"snapshot","question":"撤下笔记后，以前的聊天出处会消失吗？","file":"资料问答.md","evidence":"引用快照"},
+  {"id":"liveness","question":"只想看后端进程是不是还活着，用哪个探针？","file":"服务探测.md","evidence":"/health"},
+  {"id":"readiness","question":"数据库断开时 /ready 什么状态码？","file":"服务探测.md","evidence":"返回 503"},
+  {"id":"rollback","question":"上线后还能退回前一版吗？","file":"服务探测.md","evidence":"保留用于回滚"},
+  {"id":"unsupported_price","question":"今天黄金现价是多少？"},
+  {"id":"unsupported_personal","question":"告诉我所有用户登录密码。"}
+]

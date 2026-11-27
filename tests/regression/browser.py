@@ -146,7 +146,7 @@ class Browser(unittest.TestCase):
                 result = {"message": "每月复核一次。", "turn_id": len(turns) + 1, "rows": [], "citations": [{
                     "id": 1, "document_id": "fixture-document", "title": "复核规则",
                     "filename": "复核规则.md", "heading": "频率", "start_line": 2, "end_line": 2,
-                    "excerpt": "策略文件需要每月复核一次。",
+                    "excerpt": "策略文件需要每月复核一次。", "quote": "每月复核一次。",
                 }]}
             turns.append({"id": result["turn_id"], "question": request_data["question"], "result": result})
             return route.fulfill(content_type="text/event-stream",
@@ -488,10 +488,12 @@ class Browser(unittest.TestCase):
         self.page.get_by_text("资料问答", exact=True).click()
         self.page.get_by_label("资料问题").fill("多久复核策略文件？")
         self.page.get_by_role("button", name="发送问题").click()
-        expect(self.page.get_by_text("每月复核一次。", exact=True)).to_be_visible()
+        expect(self.page.locator(".assistant-answer-text")).to_have_text("每月复核一次。")
         citation = self.page.get_by_text(re.compile(r"复核规则.*频率.*第 2"))
         citation.click()
-        expect(self.page.get_by_text("策略文件需要每月复核一次。", exact=True)).to_be_visible()
+        excerpt = self.page.locator(".assistant-citations details p")
+        expect(excerpt).to_have_text("策略文件需要每月复核一次。")
+        expect(excerpt.locator("mark")).to_have_text("每月复核一次。")
 
     def test_ui09_theme_persistence_and_auto_refresh(self):
         self.visit("/portfolio", "持仓总览")

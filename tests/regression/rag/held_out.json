@@ -1,0 +1,6 @@
+[
+  {"id":"sync_atomic","question":"持仓变动和交易流水会一起提交吗？","file":"交易处理.md","evidence":"同一个数据库事务"},
+  {"id":"live_check","question":"数据库没连上，哪个地址用来确认 Web 进程是否存活？","file":"服务探测.md","evidence":"/health"},
+  {"id":"updates","question":"资料更新以后，历史会话留的原文是哪个版本？","file":"资料问答.md","evidence":"引用快照"},
+  {"id":"missing_quote","question":"无法估值的资产影响组合权重吗？","file":"持仓估值.md","evidence":"不计入分母"}
+]

@@ -236,4 +236,5 @@ export interface KnowledgeCitation {
   start_line: number
   end_line: number
   excerpt: string
+  quote?: string
 }
