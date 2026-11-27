@@ -454,10 +454,28 @@ class Browser(unittest.TestCase):
         expect(log.get_by_text("回归持仓结果", exact=True)).to_have_count(2)
         expect(toggle).to_have_attribute("aria-expanded", "false")
 
-    def test_assistant_knowledge_import_and_citations(self):
+    def test_assistant_composer_does_not_wait_for_history(self):
+        held = []
+        self.page.route("**/api/assistant/conversations", lambda route: held.append(route))
         self.visit("/portfolio-assistant", "AI小助手")
+        expect(self.page.get_by_text("正在加载历史…")).to_be_visible()
+        self.page.get_by_label("持仓问题").fill("查看我的持仓")
+        expect(self.page.get_by_role("button", name="发送问题")).to_be_enabled()
+        assert len(held) == 1
+        held[0].fulfill(json=[])
+        expect(self.page.get_by_text("暂无历史对话")).to_be_visible()
+
+    def test_assistant_knowledge_import_and_citations(self):
+        requested = []
+        self.page.on("request", lambda request: requested.append(request.url))
+        self.visit("/portfolio-assistant", "AI小助手")
+        self.page.get_by_label("持仓问题").wait_for()
+        assert not any("/assets/AssistantKnowledge-" in url for url in requested)
+        assert not any(url.endswith("/api/assistant/documents") for url in requested)
         self.page.get_by_role("button", name="资料库").click()
         drawer = self.page.get_by_role("dialog", name="资料库")
+        expect(drawer).to_be_visible()
+        assert any("/assets/AssistantKnowledge-" in url for url in requested)
         drawer.locator("input[type=file]").set_input_files({
             "name": "复核规则.md", "mimeType": "text/markdown",
             "buffer": "# 频率\n策略文件需要每月复核一次。".encode(),

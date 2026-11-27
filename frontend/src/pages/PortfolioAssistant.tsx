@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { Alert, Button, Form, Input, Segmented, Space, Table, Typography } from 'antd'
 import { ArrowUpOutlined, CommentOutlined, HistoryOutlined, PlusOutlined, StopOutlined } from '@ant-design/icons'
 import type { TableColumnsType } from 'antd'
 import { useWorkspace } from '../context/WorkspaceContext'
 import { createUuid, workspaceHeaders } from '../api/client'
 import type { KnowledgeCitation } from '../api/types'
-import AssistantKnowledge from '../components/AssistantKnowledge'
 import McpAccess from '../components/McpAccess'
+
+const AssistantKnowledge = lazy(() => import('../components/AssistantKnowledge'))
 
 const suggestions = ['我当前占比最高的五个持仓是什么？', '哪些持仓没有最新行情？', '按行业汇总我的仓位。']
 const fieldLabels = { asset_type: '资产类型', price: '价格', nav: '净值', quote_time: '行情时间', value: '估值', industry: '行业' }
@@ -140,6 +141,9 @@ export default function PortfolioAssistant() {
   const [token, setToken] = useState('')
   const [error, setError] = useState('')
   const [pending, setPending] = useState<Pending>('')
+  const [historyPending, setHistoryPending] = useState(false)
+  const [historyError, setHistoryError] = useState(false)
+  const historyRequest = useRef<AbortController | null>(null)
   const [conversations, setConversations] = useState<Conversation[]>([])
   const [conversationId, setConversationId] = useState<string | null>(null)
   const [turns, setTurns] = useState<Turn[]>([])
@@ -172,21 +176,39 @@ export default function PortfolioAssistant() {
     }
   }, [])
 
-  const refreshHistory = useCallback(async (signal: AbortSignal) => {
-    const history: Conversation[] = await (await request('conversations', { signal, cache: 'no-store' })).json()
-    if (!signal.aborted) setConversations(history)
+  const refreshHistory = useCallback(async () => {
+    historyRequest.current?.abort()
+    const controller = new AbortController()
+    historyRequest.current = controller
+    setHistoryPending(true)
+    setHistoryError(false)
+    try {
+      const history: Conversation[] = await (await request('conversations', {
+        signal: controller.signal, cache: 'no-store',
+      })).json()
+      if (!controller.signal.aborted) setConversations(history)
+    } catch {
+      if (!controller.signal.aborted) setHistoryError(true)
+    } finally {
+      if (!controller.signal.aborted) setHistoryPending(false)
+    }
   }, [])
 
   const load = useCallback(async (signal: AbortSignal) => {
     const current: AssistantConfig = await (await request('status', { signal })).json()
-    setConfig(current)
-    if (current.authenticated) await refreshHistory(signal)
-  }, [refreshHistory])
+    if (!signal.aborted) setConfig(current)
+  }, [])
 
   useEffect(() => {
     void run(load, 'status')
     return () => active.current?.abort()
   }, [load, run])
+
+  useEffect(() => {
+    if (!config?.authenticated) return
+    void refreshHistory()
+    return () => historyRequest.current?.abort()
+  }, [config?.authenticated, refreshHistory])
 
   function login() {
     const accessToken = token
@@ -196,7 +218,6 @@ export default function PortfolioAssistant() {
       const current: AssistantConfig = await (await request('status', { signal })).json()
       setConfig(current)
       if (!current.authenticated) throw new Error('浏览器未保存会话，请检查 HTTPS 和 Cookie 设置。')
-      await refreshHistory(signal)
     }, 'login')
   }
 
@@ -242,7 +263,7 @@ export default function PortfolioAssistant() {
           setTurns((previous) => [...previous, { id: result.turn_id ?? -(previous.length + 1), question: submitted, result }])
           setPendingQuestion('')
         })
-        await refreshHistory(signal)
+        if (!signal.aborted) void refreshHistory()
       } finally {
         if (!signal.aborted) setPendingQuestion('')
       }
@@ -326,7 +347,8 @@ export default function PortfolioAssistant() {
           <Button block icon={<PlusOutlined />} onClick={newConversation}>新对话</Button>
           <div className="assistant-history-heading">历史对话</div>
           <nav className="assistant-history-list" aria-label="历史会话">
-            {conversations.length === 0 && <p>暂无历史对话</p>}
+            {historyError && <Button type="link" onClick={() => void refreshHistory()}>重试加载历史</Button>}
+            {conversations.length === 0 && !historyError && <p>{historyPending ? '正在加载历史…' : '暂无历史对话'}</p>}
             {conversations.map(({ id, title }) => (
               <button key={id} type="button" title={title}
                 aria-current={id === conversationId ? 'true' : undefined} onClick={() => openConversation(id)}>
@@ -415,7 +437,11 @@ export default function PortfolioAssistant() {
           </div>
         </Form>}
       </div>
-      {documentsOpen && config?.authenticated && <AssistantKnowledge onClose={() => setDocumentsOpen(false)} />}
+      {documentsOpen && config?.authenticated && (
+        <Suspense fallback={<div className="assistant-knowledge-loading" role="status">正在打开资料库…</div>}>
+          <AssistantKnowledge onClose={() => setDocumentsOpen(false)} />
+        </Suspense>
+      )}
     </section>
   )
 }
