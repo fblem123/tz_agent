@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from integrations.model.transport import tracked_attempt
+from features.telemetry.metrics import event
 from shared.generation import (
     GenerationRequest, ModelCapabilities, ModelError, ModelNotConnected, ModelRateLimit, ModelTimeout, Output,
 )
@@ -107,8 +108,13 @@ class ChatAdapter:
                             raise
                         await asyncio.sleep(0.25 * 2 ** attempt)
                         continue
-                    return request.schema.model_validate_json(self.content(response))
+                    try:
+                        return request.schema.model_validate_json(self.content(response))
+                    except (ModelError, ValueError, TypeError, IndexError, KeyError):
+                        event("model_response_invalid", provider=self.config.provider, error_type=ModelError.code)
+                        raise ModelError() from None
         except TimeoutError:
+            event("model_deadline", provider=self.config.provider, error_type=ModelTimeout.code)
             raise ModelTimeout() from None
         except (ValueError, TypeError, IndexError, KeyError):
             raise ModelError() from None

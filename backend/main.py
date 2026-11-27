@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from shared.errors import ApplicationError
 
-from database import init_db
+from database import check_database, init_db
 from features.assistant import api as assistant, knowledge_api as assistant_knowledge, mcp_api as mcp_access
 from features.market import api as market
 from features.portfolio import api as portfolio
@@ -75,6 +75,24 @@ app.include_router(watchlist.router)
 @app.get("/health")
 def health():
     return {"status": "ok"}
+
+
+@app.get("/ready")
+async def ready(request: Request):
+    # Reuse an outstanding probe if callers time out while a connection is opening.
+    state = request.app.state
+    probe = getattr(state, "database_probe", None)
+    if probe is None or probe.done():
+        probe = state.database_probe = asyncio.create_task(asyncio.to_thread(check_database))
+    try:
+        async with asyncio.timeout(2):
+            available = await asyncio.shield(probe)
+    except TimeoutError:
+        available = False
+    return JSONResponse(
+        {"status": "ready" if available else "not_ready", "database": "ok" if available else "unavailable"},
+        status_code=200 if available else 503, headers={"Cache-Control": "no-store"},
+    )
 
 
 @app.get("/api/access")

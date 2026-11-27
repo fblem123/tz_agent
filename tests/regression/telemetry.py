@@ -69,6 +69,8 @@ with tempfile.TemporaryDirectory() as temporary:
     events = [json.loads(line) for line in stream.getvalue().splitlines()]
     calls = [row for row in events if row['event'] == 'model_request']
     assert len(calls) == 2 and all(row['request_id'] == identifier and row['actor'] == 'ledger-owner' for row in calls)
+    assert all(row['provider'] == 'openai_chat' and row['error_type'] is None and
+               isinstance(row['duration_ms'], int) for row in calls)
     assert any(row['event'] == 'model_budget_warning' for row in events)
     unsafe = ('PRIVATE_QUESTION','TEST_MODEL_SECRET','EXPORT_SECRET','DO_NOT_LOG_PROVIDER',os.environ['AI_OWNER_ACCESS_TOKEN'])
     for secret in unsafe:

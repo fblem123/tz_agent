@@ -1,5 +1,8 @@
 """Protocol adapters, safe retries and user-visible provider error classification."""
 import asyncio
+import io
+import json
+import logging
 import os
 from collections import Counter
 from unittest.mock import patch
@@ -8,6 +11,7 @@ import aiohttp
 from aiohttp import web
 from pydantic import BaseModel
 
+from features.telemetry.metrics import logger
 from integrations.model.providers import ModelConfig, configured_generator
 from shared.generation import GenerationRequest, ModelAuthError, ModelRateLimit, ModelTimeout, ModelUnavailable
 
@@ -84,5 +88,17 @@ async def main():
         await runner.cleanup()
 
 
-asyncio.run(main())
+log = io.StringIO()
+handler = logging.StreamHandler(log)
+logger.addHandler(handler)
+try:
+    asyncio.run(main())
+finally:
+    logger.removeHandler(handler)
+events = [json.loads(line) for line in log.getvalue().splitlines()]
+assert any(row["event"] == "model_request" and row["provider"] == "ollama" for row in events)
+assert any(row["provider"] == "openai_chat" and row["error_type"] == "model_auth" for row in events)
+assert any(row["provider"] == "openai_chat" and row["error_type"] == "model_rate_limited" for row in events)
+assert any(row["provider"] == "openai_chat" and row["error_type"] == "model_timeout" for row in events)
+assert "fixture-token" not in log.getvalue() and "rate_then_success" not in log.getvalue()
 print("PASS provider selection, native Ollama payload, error classification and bounded retries")

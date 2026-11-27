@@ -71,7 +71,7 @@ agentzc.online {
             reverse_proxy {$TZAGENT_API_UPSTREAM:backend:8000}
         }
 
-        @private_api path /api /api/* /health
+        @private_api path /api /api/* /health /ready
         handle @private_api {
             route {
                 header Cache-Control "no-store"

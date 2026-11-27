@@ -9,6 +9,8 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 from publish_assets import asset_names
 
 WORKSPACE_ROUTES = {
+    "/health": {"get"},
+    "/ready": {"get"},
     "/api/access": {"get"},
     "/api/logout": {"post"},
     "/api/portfolio": {"get", "post"},
@@ -111,6 +113,8 @@ def main():
     assert status == (503 if paused else 401)
     if not paused:
         assert "Basic" in headers["WWW-Authenticate"]
+    status, _, _ = check(base, "/ready")
+    assert status == 403
     status, _, _ = check(base, "/internal/workspace-login")
     assert status == 404
     status, headers, _ = check(base, "/login/register/code", "POST", data=b"{}")

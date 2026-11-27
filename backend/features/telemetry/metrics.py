@@ -26,7 +26,7 @@ SSE_EVENTS = Counter("tz_sse_events", "SSE terminal or retry events", ["outcome"
 MODEL_TOKENS = Counter("tz_model_tokens", "Tokens reported by provider", ["kind", "direction"])
 
 FIELDS = {
-    "route", "method", "status", "duration_ms", "attempt", "kind", "outcome", "error_type",
+    "route", "method", "status", "duration_ms", "attempt", "kind", "provider", "outcome", "error_type",
     "model_call_id", "provider_request_ref", "input_tokens", "output_tokens", "total_tokens",
     "provider_cost_micro_usd", "reserved_micro_usd", "step", "queue_message_id",
 }

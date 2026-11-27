@@ -4,6 +4,7 @@ import re
 from contextvars import ContextVar
 from contextlib import nullcontext
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 _BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -63,6 +64,14 @@ async def read_rows(statement):
             return db.scalars(statement).all()
 
     return await asyncio.to_thread(fetch)
+
+
+def check_database():
+    try:
+        with engine.connect() as conn:
+            return conn.scalar(text("SELECT 1")) == 1
+    except SQLAlchemyError:
+        return False
 
 
 def init_db():

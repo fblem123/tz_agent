@@ -88,6 +88,7 @@ python3 "$scratch/deploy/workspace_auth.py" "$auth_env" "$asset_volume/tzagent-w
 reserved_users=$(awk 'NF && $1 !~ /^#/ {print $1}' /etc/tzagent/caddy-users | paste -sd, -)
 
 docker run -d --name "$api" --restart unless-stopped --network "$network" --cpus 0.45 --memory 384m \
+  --health-cmd 'curl -fsS http://127.0.0.1:8000/ready' --health-interval 30s --health-timeout 4s --health-retries 3 \
   --env-file "$backend_env" --env-file "$auth_env" -e "WORKSPACE_ISOLATION=${WORKSPACE_ISOLATION:-false}" \
   -e "WORKSPACE_RESERVED_USERS=$reserved_users" \
   --mount 'type=volume,source=tzagent_current_backend_data,target=/app/data' "$api_image" >/dev/null
@@ -99,13 +100,13 @@ ip() {
 api_url="http://$(ip "$api"):8000"
 web_url="http://$(ip "$web")"
 for attempt in {1..30}; do
-  if curl -fsS --max-time 2 "$api_url/health" >"$scratch/health.json" &&
+  if curl -fsS --max-time 2 "$api_url/ready" >"$scratch/ready.json" &&
     curl -fsS --max-time 2 "$web_url/portfolio-assistant" >"$scratch/new.html"; then
     break
   fi
   sleep 1
 done
-curl -fsS --max-time 5 "$api_url/health" >"$scratch/health.json"
+curl -fsS --max-time 5 "$api_url/ready" >"$scratch/ready.json"
 curl -fsS --max-time 5 "$api_url/openapi.json" >"$scratch/openapi.json"
 curl -fsS --max-time 5 "$web_url/portfolio-assistant" >"$scratch/new.html"
 curl -fsS --max-time 5 "$web_url/" >"$scratch/new-cover.html"
@@ -127,7 +128,7 @@ root = Path(sys.argv[1])
 sys.path.insert(0, str(root / "deploy"))
 from verify_release import check_contract
 
-assert json.loads((root / "health.json").read_text())["status"] == "ok"
+assert json.loads((root / "ready.json").read_text()) == {"status": "ready", "database": "ok"}
 paths = json.loads((root / "openapi.json").read_text())["paths"]
 check_contract(paths)
 assert "让投资账本" in (root / "new-cover.html").read_text()

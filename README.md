@@ -10,7 +10,26 @@
 - **交易流水**：记录买入、卖出、现金分红台账，支持一键将佣金税费与分红摊薄同步至持仓成本。
 - **金融级交互体验**：支持浅色投研工作台与暗黑终端双主题一键切换、等宽金融数字对齐（`tabular-nums`）及 15 秒无闪烁静默行情轮询。
 
+## 运维入口
+
+| 任务 | 文档 |
+| --- | --- |
+| 配置变量、默认值与必填项 | [配置参考](docs/configuration.md) |
+| 健康检查、日志、发布及回滚 | [运维手册](docs/operations.md) |
+| 备份恢复和模型预算 | [可观测性部署](docs/observability-deployment.md) |
+| 核心流程、适配器切换及浏览器回归 | [回归测试](tests/regression/README.md) |
+
 ## 本地开发运行
+
+需要 Python 3.11+、Node.js 20 和 npm。Linux/macOS 可以从项目根目录启动后端：
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r backend/requirements.txt
+.venv/bin/uvicorn main:app --app-dir backend --host 127.0.0.1 --port 8000 --no-access-log
+```
+
+需要启用可选功能时，复制 `.env.example` 为 `.env`，填写配置后给 Uvicorn 加 `--env-file .env`。
 
 ### 1. 启动后端（FastAPI · 端口 8000）
 
@@ -49,7 +68,10 @@ npm --prefix frontend run dev -- --host 127.0.0.1 --port 5173
 ## Docker 一键部署
 
 ```bash
-docker compose up -d --build
+docker compose config --quiet
+docker compose up -d --build --wait
+curl -fsS http://127.0.0.1:8000/health
+curl -fsS http://127.0.0.1:8000/ready
 ```
 
 部署后访问 `http://localhost:3000`。域名部署的访客可在首页登录或注册，已有会话可直接进入工作台。业务页面仍使用原路径，未登录时会回到首页的登录表单。

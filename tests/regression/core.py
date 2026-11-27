@@ -66,6 +66,13 @@ class Core(unittest.TestCase):
         rows = self.call("GET", "/api/portfolio")["holdings"]
         return next(row for row in rows if row["code"] == code)
 
+    def test_readiness_fails_without_database_but_process_remains_live(self):
+        self.assertEqual(self.call("GET", "/ready"), {"status": "ready", "database": "ok"})
+        with patch("main.check_database", return_value=False):
+            self.assertEqual(self.call("GET", "/ready", 503),
+                             {"status": "not_ready", "database": "unavailable"})
+            self.assertEqual(self.call("GET", "/health"), {"status": "ok"})
+
     def test_core01_health_openapi_and_normalization(self):
         self.assertEqual(self.call("GET", "/health"), {"status": "ok"})
         paths = self.call("GET", "/openapi.json")["paths"]

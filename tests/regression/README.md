@@ -12,6 +12,16 @@ PYTHON_BIN=.venv/bin/python TEST_LOG_DIR=/tmp/tz-regression bash tests/regressio
 
 套件使用临时 SQLite、仅绑定回环的 PostgreSQL，以及临时 HTTP 模型和 Langfuse 模拟端点。测试数据为合成夹具；脚本在运行前清除继承的部署配置。结束会停止临时数据库容器。预期失败用例表示已复现但尚未修复的产品缺陷；运行器退出成功时仍需阅读报告。修复后移除相应用例的预期失败标记。
 
+## 模型切换与运维回归
+
+后端全集包含 `model_providers.py`、助手、RAG、会话隔离、日志脱敏及数据库就绪检查。单独运行适配器切换测试：
+
+```bash
+PYTHONPATH=backend .venv/bin/python tests/regression/model_providers.py
+```
+
+测试启动隔离的 HTTP 桩，按配置切换兼容 Chat Completions 和原生 Ollama，检查结构化输出、限流重试、超时、鉴权失败、脱敏字段及 DeepSeek 的自动选择。DeepSeek JSON 模式由助手用例另行覆盖。部署环境切换供应商后，还需用已授权的测试账号执行一次真实只读查询并核对日志中的 `provider`。
+
 ## Chromium 与生产前端包
 
 ```bash

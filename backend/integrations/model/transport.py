@@ -76,6 +76,7 @@ async def tracked_attempt(adapter, payload, max_bytes, attempt):
     outcome = "error"
     parsed = None
     status = None
+    error_type = None
     try:
         async with adapter.http.post(
             config.url, json=payload, headers=adapter.headers,
@@ -106,14 +107,21 @@ async def tracked_attempt(adapter, payload, max_bytes, attempt):
             outcome = "ok"
             return parsed
     except aiohttp.ClientConnectorError:
+        error_type = ModelNotConnected.code
         raise ModelNotConnected() from None
+    except TimeoutError:
+        error_type = ModelTimeout.code
+        outcome = "timeout"
+        raise
     except aiohttp.ClientError:
+        error_type = ModelUnavailable.code
         raise ModelUnavailable() from None
     except asyncio.CancelledError:
+        error_type = "cancelled"
         outcome = "cancelled"
         raise
-    except TimeoutError:
-        outcome = "timeout"
+    except ModelError as exc:
+        error_type = exc.code
         raise
     finally:
         elapsed = time.monotonic() - started
@@ -123,7 +131,8 @@ async def tracked_attempt(adapter, payload, max_bytes, attempt):
         for direction, count in zip(("input", "output", "total"), (inputs, outputs, total)):
             if count is not None:
                 MODEL_TOKENS.labels(adapter.kind, direction).inc(count)
-        event("model_request", kind=adapter.kind, model_call_id=str(call), attempt=attempt, status=status,
+        event("model_request", kind=adapter.kind, provider=config.provider, error_type=error_type,
+              model_call_id=str(call), attempt=attempt, status=status,
               outcome=outcome, provider_request_ref=provider_ref, duration_ms=round(elapsed * 1000),
               input_tokens=inputs, output_tokens=outputs, total_tokens=total, provider_cost_micro_usd=cost,
               reserved_micro_usd=reserve)
