@@ -1,8 +1,8 @@
 from sqlalchemy import Column, Integer, String, Float, Date, DateTime, JSON, Text, CheckConstraint, UniqueConstraint, ForeignKey
 from sqlalchemy.sql import func
 from database import Base
-from services.asset_types import ASSET_TYPE_VALUES
-from services.transaction_rules import ACTION_CONSTRAINT, ALLOWED_ACTIONS
+from shared.assets.types import ASSET_TYPE_VALUES
+from features.transactions.rules import ACTION_CONSTRAINT, ALLOWED_ACTIONS
 
 
 def asset_constraints(table):

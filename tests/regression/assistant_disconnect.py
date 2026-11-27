@@ -3,7 +3,7 @@ import os
 import time
 from types import SimpleNamespace
 from main import app
-from routers.assistant import COOKIE, _sign
+from features.assistant.api import COOKIE, _sign
 
 async def check():
     token = b"d" * 32
@@ -15,7 +15,8 @@ async def check():
             await asyncio.sleep(10)
         finally:
             cancelled.set()
-    app.state.assistant_model = SimpleNamespace(intent=slow)
+    app.state.assistant_model = SimpleNamespace(generate=slow)
+    app.state.assistant_industries = {}
     proof = f"owner.{int(time.time()) + 60}.fixture"
     cookie = f"{COOKIE}={proof}.{_sign(token, proof)}".encode()
     body = b'{"question":"top_weights"}'

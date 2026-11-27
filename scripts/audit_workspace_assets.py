@@ -10,7 +10,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, localcontext
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
-from services.codes import classify_asset_code  # noqa: E402
+from shared.assets.codes import classify_asset_code  # noqa: E402
 
 SQL = r"""
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;

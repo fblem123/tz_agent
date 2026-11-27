@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
-from fastapi import HTTPException
+from shared.errors import ApplicationError
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
@@ -16,9 +16,9 @@ os.environ.update(
 )
 from database import engine, initialize_workspace
 from main import app
-from routers.mcp_access import sign_token
-from services.portfolio_queries import QueryIntent
-from services.workspace_accounts import CODE_ATTEMPTS, CODE_TTL, digest
+from features.assistant.mcp_api import sign_token
+from features.assistant.schemas import QueryIntent
+from features.workspace.accounts import CODE_ATTEMPTS, CODE_TTL, digest
 
 BASE = "https://workspace.test"
 login = "/internal/workspace-login"
@@ -50,15 +50,15 @@ legacy_schema = "workspace_" + "f" * 48
 with engine.begin() as conn:
     conn.exec_driver_sql(f"CREATE SCHEMA {legacy_schema}")
 
-with TestClient(app, base_url=BASE) as alice, patch("routers.portfolio.fetch_stocks", AsyncMock(return_value=prices)), \
-     patch("routers.watchlist.fetch_stocks", AsyncMock(return_value=prices)), \
-     patch("services.assistant_portfolio.fetch_stocks", AsyncMock(return_value=prices)):
+with TestClient(app, base_url=BASE) as alice, patch("features.portfolio.service.fetch_stocks", AsyncMock(return_value=prices)), \
+     patch("features.watchlist.service.fetch_stocks", AsyncMock(return_value=prices)), \
+     patch("features.assistant.portfolio.fetch_stocks", AsyncMock(return_value=prices)):
     with engine.connect() as conn:
         assert conn.scalar(text("SELECT to_regclass(:relation)"), {"relation": f"{legacy_schema}.assistant_turns"})
     checked(alice.get("/api/portfolio"), 403)
     checked(alice.post(login, headers={"X-Tzagent-Workspace-User": "alice"}), 403)
     bob = TestClient(app, base_url=BASE)
-    app.state.assistant_model = type("Model", (), {"intent": AsyncMock(return_value=QueryIntent(
+    app.state.assistant_model = type("Model", (), {"generate": AsyncMock(return_value=QueryIntent(
         operation="top_weights", limit=5, explanation_focus="answer"))})()
     enter(alice, "alice")
     enter(bob, "bob")
@@ -150,8 +150,8 @@ with TestClient(app, base_url=BASE) as alice, patch("routers.portfolio.fetch_sto
     checked(bob.post(register, headers=proxy, json={**credentials, "code": "012345"}), 422)
     checked(bob.post(send_code, headers=proxy, json={"email": "no-address"}), 422)
     checked(bob.post(send_code, headers=proxy, json=credentials), 503)
-    with patch.dict(os.environ, smtp_config), patch("services.workspace_accounts.send_verification_code") as mail:
-        mail.side_effect = HTTPException(503, "fixture failure")
+    with patch.dict(os.environ, smtp_config), patch("features.workspace.accounts.send_verification_code") as mail:
+        mail.side_effect = ApplicationError(503, "fixture failure")
         checked(bob.post(send_code, headers=proxy, json=credentials), 503)
         mail.side_effect = None
         checked(bob.post(send_code, headers=proxy, json=credentials), 204)

@@ -23,7 +23,7 @@ docker exec "$pg" createdb -U postgres telemetry_final
 docker exec "$pg" createdb -U postgres workspace_isolation
 export OBS_TEST_PG=$(docker port "$pg" 5432 | awk -F: '{print $NF}')
 
-suites=(core asset_audit assistant assistant_knowledge assistant_disconnect telemetry workspace_isolation)
+suites=(core asset_audit assistant assistant_knowledge model_providers assistant_disconnect telemetry workspace_isolation)
 pids=()
 for suite in "${suites[@]}"; do
   "$python_bin" "tests/regression/$suite.py" >"$logs/$suite.log" 2>&1 &

@@ -60,7 +60,7 @@ docker compose up -d --build
 
 ## AI小助手
 
-复制根目录的 `.env.example` 为 `.env`，填写获授权的 `AI_MODEL_URL`（完整的 Chat Completions POST 地址）、`AI_MODEL_NAME` 和 `AI_MODEL_API_KEY`。通用接口使用 `response_format.type=json_schema`。DeepSeek 官方接口使用 `AI_MODEL_URL=https://api.deepseek.com/chat/completions` 和 `AI_MODEL_NAME=deepseek-v4-pro`，适配器会启用 JSON 模式并关闭思考模式，响应仍由服务端按同一结构校验。认证需要控制台签发的 API Key。模型请求只发送用户问题和意图定义，持仓明细与计算结果留在应用内。仅配置状态可通过接口查看。Docker Compose 会注入这些变量。本地直接启动后端时，需将变量加载进启动进程的环境。
+复制根目录的 `.env.example` 为 `.env`，填写获授权的 `AI_MODEL_URL`（完整的 Chat Completions POST 地址）、`AI_MODEL_NAME` 和 `AI_MODEL_API_KEY`。通用接口使用 `response_format.type=json_schema`。DeepSeek 官方接口使用 `AI_MODEL_URL=https://api.deepseek.com/chat/completions` 和 `AI_MODEL_NAME=deepseek-v4-pro`，适配器会启用 JSON 模式并关闭思考模式，响应仍由服务端按同一结构校验。DeepSeek 认证使用控制台签发的 API Key。持仓查询的模型请求只发送用户问题和意图定义，持仓明细与计算结果留在应用内。仅配置状态可通过接口查看。适配器选择和模块边界见 [后端架构与模型接口](docs/backend-architecture.md)。Docker Compose 会注入这些变量。本地直接启动后端时，需将变量加载进启动进程的环境。
 
 独立工作台部署使用网站登录会话。单账本开发模式可通过 `AI_OWNER_ACCESS_TOKEN`（32 至 256 个字符）建立一小时的助手会话。HTTPS 部署保持 `AI_SESSION_SECURE=true`，仅本机 HTTP 开发可设为 `false`。
 

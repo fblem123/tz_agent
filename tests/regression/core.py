@@ -20,12 +20,12 @@ DB = tempfile.TemporaryDirectory()
 os.environ.update(DATABASE_URL=os.environ.get("CORE_REGRESSION_DATABASE_URL") or f"sqlite:///{DB.name}/core.db")
 from database import SessionLocal, engine, init_db  # noqa: E402
 from main import app  # noqa: E402
-from services.transactions import ACCOUNT_ID, _market_today, _sync_to_portfolio  # noqa: E402
+from features.transactions.service import ACCOUNT_ID, _market_today, _sync_to_portfolio  # noqa: E402
 from models import Holding, StrategyPreset, Transaction, TransactionRequest, WatchItem  # noqa: E402
-from services.codes import normalize_fund_code, normalize_stock_code  # noqa: E402
-from services.valuation import CHINA_TIME, summarize_valuations  # noqa: E402
-from services.fund import analyze_fund  # noqa: E402
-from services.market import _parse_one, analyze_stock  # noqa: E402
+from shared.assets.codes import normalize_fund_code, normalize_stock_code  # noqa: E402
+from features.portfolio.valuation import CHINA_TIME, summarize_valuations  # noqa: E402
+from features.market.analysis import analyze_fund, analyze_stock  # noqa: E402
+from integrations.market.stocks import _parse_one  # noqa: E402
 
 STOCK = {"quote_time": datetime.now(CHINA_TIME).strftime("%Y%m%d%H%M%S"), "code": "sh600036", "name": "测试银行", "price": 12.0, "prev_close": 11.0,
          "change_pct": 9.09, "pe": 10, "pb": 1, "turnover": 2, "market_cap": 300, "roe": 15}
@@ -40,9 +40,9 @@ class Core(unittest.TestCase):
         cls.resources = ExitStack()
         cls.client = cls.resources.enter_context(TestClient(app))
         for route in ("portfolio", "watchlist"):
-            cls.resources.enter_context(patch(f"routers.{route}.fetch_stocks", AsyncMock(
+            cls.resources.enter_context(patch(f"features.{route}.service.fetch_stocks", AsyncMock(
                 side_effect=lambda codes: {code: STOCK for code in codes if code == STOCK["code"]})))
-            cls.resources.enter_context(patch(f"routers.{route}.fetch_funds", AsyncMock(
+            cls.resources.enter_context(patch(f"features.{route}.service.fetch_funds", AsyncMock(
                 side_effect=lambda codes: {code: FUND for code in codes if code == FUND["code"]})))
         cls.addClassCleanup(cls.resources.close)
 
@@ -96,9 +96,9 @@ class Core(unittest.TestCase):
         self.client.cookies.clear()
 
     def test_core02_market_endpoints_and_missing(self):
-        with patch("main.fetch_stock", AsyncMock(return_value=STOCK)) as stock, \
-             patch("main.fetch_fund", AsyncMock(return_value=FUND)) as fund, \
-             patch("main.fetch_market_indices", AsyncMock(return_value=[STOCK])):
+        with patch("features.market.api.fetch_stock", AsyncMock(return_value=STOCK)) as stock, \
+             patch("features.market.api.fetch_fund", AsyncMock(return_value=FUND)) as fund, \
+             patch("features.market.api.fetch_market_indices", AsyncMock(return_value=[STOCK])):
             self.assertEqual(self.call("GET", "/api/market/indices")[0]["price"], 12)
             self.assertEqual(self.call("GET", "/api/market/stock/600036.SH"), STOCK)
             stock.assert_awaited_once_with("sh600036")
@@ -169,7 +169,7 @@ class Core(unittest.TestCase):
             return {STOCK["code"]: STOCK}
 
         for route in ("portfolio", "watchlist"):
-            with patch(f"routers.{route}.fetch_stocks", side_effect=quote):
+            with patch(f"features.{route}.service.fetch_stocks", side_effect=quote):
                 self.call("GET", f"/api/{route}")
 
     def test_valuation_handles_aggregate_overflow_with_known_cost(self):
@@ -181,7 +181,7 @@ class Core(unittest.TestCase):
         self.assertIsNone(summary["total_profit_rate"])
 
     def test_strategy_rejects_non_finite_filters_before_fetching_quotes(self):
-        with patch("routers.strategy._load_universe", AsyncMock(return_value=([STOCK], "eastmoney"))) as quotes:
+        with patch("features.strategy.service._load_universe", AsyncMock(return_value=([STOCK], "eastmoney"))) as quotes:
             self.call("GET", "/api/strategy/screen?pe_max=NaN", 422)
             quotes.assert_not_awaited()
 
@@ -229,10 +229,10 @@ class Core(unittest.TestCase):
         self.call("POST", "/api/transactions", 422, json={**base, "action": "buy", "date": "invalid"})
 
     def test_core09_watch_search_analysis_add_and_delete(self):
-        with patch("routers.watchlist.search_stock", AsyncMock(return_value=[STOCK])), \
-             patch("routers.watchlist.search_fund", AsyncMock(return_value=[FUND])), \
-             patch("routers.watchlist.analyze_stock", AsyncMock(return_value={"kline": [{"close": 12}]})) as stock, \
-             patch("routers.watchlist.analyze_fund", AsyncMock(return_value={"fund": FUND})) as fund:
+        with patch("features.watchlist.service.search_stock", AsyncMock(return_value=[STOCK])), \
+             patch("features.watchlist.service.search_fund", AsyncMock(return_value=[FUND])), \
+             patch("features.watchlist.service.analyze_stock", AsyncMock(return_value={"kline": [{"close": 12}]})) as stock, \
+             patch("features.watchlist.service.analyze_fund", AsyncMock(return_value={"fund": FUND})) as fund:
             self.assertEqual(self.call("GET", "/api/watchlist/search?keyword=test")[0]["code"], "sh600036")
             self.assertEqual(self.call("GET", "/api/watchlist/search?keyword=test&type=fund")[0]["code"], "000001")
             row = self.call("POST", "/api/watchlist", json={"type": "stock", "code": "600036"})
@@ -252,8 +252,8 @@ class Core(unittest.TestCase):
     def test_core10_strategy_filters_daily_fallback_and_presets(self):
         universe = [STOCK, {**STOCK, "code": "sh600000", "pe": 99, "roe": 2},
                     {**STOCK, "code": "sz300750", "price": 0, "pe": 999}]
-        with patch("routers.strategy.get_eastmoney_stocks", AsyncMock(return_value=universe)) as east, \
-             patch("routers.strategy._fetch_pool", AsyncMock(return_value=[STOCK])):
+        with patch("features.strategy.service.get_eastmoney_stocks", AsyncMock(return_value=universe)) as east, \
+             patch("features.strategy.service._fetch_pool", AsyncMock(return_value=[STOCK])):
             result = self.call("GET", "/api/strategy/screen?pe_max=15&pb_max=2&roe_min=10&change_min=1&change_max=10&market_cap_min=200&market_cap_max=400&turnover_min=1&turnover_max=3")
             self.assertEqual([s["code"] for s in result["stocks"]], ["sh600036"])
             self.assertEqual(result["source"], "eastmoney")
@@ -272,17 +272,17 @@ class Core(unittest.TestCase):
     def test_core11_stock_and_fund_analysis_compute_with_fixture_feeds(self):
         bars = [{"date": f"2025-01-{i:02}", "open": i, "close": i, "volume": 100}
                 for i in range(1, 26)]
-        with patch("services.market.fetch_stock", AsyncMock(return_value=STOCK)), \
-             patch("services.market.get_stock_kline", AsyncMock(return_value=bars)) as kline:
+        with patch("features.market.analysis.fetch_stock", AsyncMock(return_value=STOCK)), \
+             patch("features.market.analysis.get_stock_kline", AsyncMock(return_value=bars)) as kline:
             result = asyncio.run(analyze_stock("600036", 20))
             kline.assert_awaited_once_with("sh600036", 45)
             self.assertEqual(len(result["kline"]), 20)
             self.assertEqual([result[key][-1] for key in ("ma5", "ma10", "ma20")], [23, 20.5, 15.5])
             self.assertTrue(0 <= result["score"] <= 100 and result["signals"])
         history = [{"nav": float(n), "change_pct": 1.0} for n in range(1, 11)]
-        with patch("services.fund.fetch_fund", AsyncMock(return_value=FUND)), \
-             patch("services.fund.fetch_fund_history", AsyncMock(return_value=history)), \
-             patch("services.fund.fetch_fund_flow", AsyncMock(return_value={"flow": 1})):
+        with patch("features.market.analysis.fetch_fund", AsyncMock(return_value=FUND)), \
+             patch("features.market.analysis.fetch_fund_history", AsyncMock(return_value=history)), \
+             patch("features.market.analysis.fetch_fund_flow", AsyncMock(return_value={"flow": 1})):
             result = asyncio.run(analyze_fund("000001.OF"))
         self.assertEqual((result["code"], result["avg_nav_5d"], result["avg_nav_10d"]), ("000001", 3, 5.5))
         self.assertEqual(result["flow"], {"flow": 1})
@@ -312,7 +312,7 @@ class Core(unittest.TestCase):
             db.flush()
             raise RuntimeError("fixture")
 
-        with patch("services.transactions._sync_to_portfolio", side_effect=fail_after_writing):
+        with patch("features.transactions.service._sync_to_portfolio", side_effect=fail_after_writing):
             self.call("POST", "/api/transactions", 500, json=trade)
         self.assertEqual(self.call("GET", "/api/transactions"), [])
         self.assertEqual(self.call("GET", "/api/portfolio")["holdings"], [])
@@ -454,7 +454,7 @@ class Core(unittest.TestCase):
     def test_idem03_failed_request_rolls_back_claim_holding_and_ledger(self):
         self.seed_stock()
         headers = {"Idempotency-Key": str(uuid4())}
-        with patch("services.transactions.trade_result", side_effect=RuntimeError("fixture")):
+        with patch("features.transactions.service.trade_result", side_effect=RuntimeError("fixture")):
             self.call("POST", "/api/transactions", 500, headers=headers, json=self.sale())
         self.assertEqual(self.holding("sh600036")["shares"], 10)
         self.assertEqual(self.call("GET", "/api/transactions"), [])
@@ -613,7 +613,7 @@ class Core(unittest.TestCase):
 
     def test_asset03_all_missing_has_null_totals_and_stale_quote_is_not_used(self):
         self.call("POST", "/api/portfolio", json={"type": "stock", "code": "600036", "shares": 5, "cost_price": 9})
-        with patch("routers.portfolio.fetch_stocks", AsyncMock(return_value={
+        with patch("features.portfolio.service.fetch_stocks", AsyncMock(return_value={
             "sh600036": {**STOCK, "quote_time": "20010101153000"}
         })):
             result = self.call("GET", "/api/portfolio")

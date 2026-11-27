@@ -1,5 +1,6 @@
 x-analysis-env: &analysis-env
   DATABASE_URL: "sqlite:////app/data/investment.db"
+  AI_MODEL_PROVIDER: "${AI_MODEL_PROVIDER:-}"
   AI_MODEL_URL: "${AI_MODEL_URL:-}"
   AI_MODEL_NAME: "${AI_MODEL_NAME:-}"
   AI_MODEL_API_KEY: "${AI_MODEL_API_KEY:-}"

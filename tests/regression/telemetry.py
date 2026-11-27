@@ -44,7 +44,7 @@ with tempfile.TemporaryDirectory() as temporary:
         LANGFUSE_HOST=address, LANGFUSE_PUBLIC_KEY='EXPORT_PUBLIC', LANGFUSE_SECRET_KEY='EXPORT_SECRET',
     )
     from main import app
-    from services.observability import logger
+    from features.telemetry.metrics import logger
     stream = io.StringIO()
     handler = logging.StreamHandler(stream)
     logger.addHandler(handler)

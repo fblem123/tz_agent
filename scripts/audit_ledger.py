@@ -10,9 +10,9 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
-from services.asset_types import AssetType  # noqa: E402
-from services.codes import normalize_asset_code  # noqa: E402
-from services.transaction_rules import TradeAction  # noqa: E402
+from shared.assets.types import AssetType  # noqa: E402
+from shared.assets.codes import normalize_asset_code  # noqa: E402
+from features.transactions.rules import TradeAction  # noqa: E402
 
 COLUMNS = {
     "holdings": "type,code,shares,holding_amount",

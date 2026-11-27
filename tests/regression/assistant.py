@@ -14,9 +14,10 @@ from fastapi.testclient import TestClient
 from database import SessionLocal
 from main import app
 from models import Holding
-from services import assistant_portfolio
-from services.assistant_model import ModelAdapter, ModelConfig
-from services.model_transport import ModelError
+from features.assistant import portfolio as assistant_portfolio
+from integrations.model.providers import DeepSeekAdapter, ModelConfig
+from features.assistant.service import classify_question
+from shared.generation import ModelError
 
 class Provider(BaseHTTPRequestHandler):
     def log_message(self, *_):
@@ -91,32 +92,32 @@ with patch.object(assistant_portfolio, "fetch_stocks", stock), patch.object(assi
     assert industry["missing_field_counts"]["industry"] == 3
     assert events(client, "risk")["result"]["rows"] == []
     assert events(client, "injected")["error"]["code"] == "model_failed"
-    assert events(client, "failure")["error"]["code"] == "model_failed"
+    assert events(client, "failure")["error"]["code"] == "model_unavailable"
     assert stock.await_count == fund.await_count == 3
     async def slow(_):
         await asyncio.sleep(5)
-    with patch.object(app.state.assistant_model, "intent", slow), patch("routers.assistant.REQUEST_TIMEOUT", 0.01):
+    with patch.object(app.state.assistant_model, "generate", slow), patch("features.assistant.api.REQUEST_TIMEOUT", 0.01):
         assert events(client, "top_weights")["error"]["code"] == "request_timeout"
 server.shutdown()
 print("assistant integration checks passed")
 
 
 async def check_deepseek_json_output():
-    adapter = ModelAdapter(ModelConfig(
-        "https://api.deepseek.com/chat/completions", "deepseek-v4-pro", "fixture-token", 10, 0, 1,
+    adapter = DeepSeekAdapter(ModelConfig(
+        "deepseek_chat", "https://api.deepseek.com/chat/completions", "deepseek-v4-pro", "fixture-token", 10, 0, 1,
     ), None)
     valid = '{"operation":"top_weights","limit":5,"explanation_focus":"answer"}'
-    with patch.object(adapter, "post_json", new_callable=AsyncMock) as post:
+    with patch("integrations.model.providers.tracked_attempt", new_callable=AsyncMock) as post:
         post.return_value = {"choices": [{"finish_reason": "stop", "message": {"content": valid}}]}
-        assert (await adapter.intent("我的前五个仓位")).limit == 5
-        request, _ = post.call_args.args
+        assert (await classify_question(adapter, "我的前五个仓位")).limit == 5
+        _, request, *_ = post.call_args.args
         assert request["response_format"] == {"type": "json_object"}
         assert request["thinking"] == {"type": "disabled"}
-        assert "Example JSON" in request["messages"][0]["content"]
+        assert "示例 JSON" in request["messages"][0]["content"]
         for reason, content in (("stop", " "), ("length", valid), ("stop", valid.replace("5", "50"))):
             post.return_value = {"choices": [{"finish_reason": reason, "message": {"content": content}}]}
             try:
-                await adapter.intent("fixture")
+                await classify_question(adapter, "fixture")
             except ModelError:
                 continue
             raise AssertionError("Invalid or truncated DeepSeek content passed validation")

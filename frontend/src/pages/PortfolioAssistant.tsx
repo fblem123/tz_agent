@@ -24,6 +24,7 @@ interface AssistantConfig {
   session_configured: boolean
   authenticated: boolean
   mcp_enabled?: boolean
+  configuration_error?: string
 }
 
 interface HoldingRow {
@@ -370,7 +371,7 @@ export default function PortfolioAssistant() {
           <div className="assistant-stream">
             {pending === 'status' && <Typography.Text>正在检查配置…</Typography.Text>}
             {config && (!config.model_configured || !config.session_configured) &&
-              <Alert type="warning" showIcon message="助手尚未配置，请联系管理员。" />}
+              <Alert type="warning" showIcon message="助手尚未配置，请联系管理员。" description={config.configuration_error} />}
             {config?.model_configured && config.session_configured && !config.authenticated && (
               <Form onFinish={login}>
                 <Space.Compact style={{ width: '100%' }}>

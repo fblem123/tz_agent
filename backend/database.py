@@ -71,7 +71,7 @@ def init_db():
     if WORKSPACE_ISOLATION:
         if engine.dialect.name != "postgresql":
             raise RuntimeError("Workspace isolation requires PostgreSQL")
-        from services.workspace_accounts import initialize_accounts
+        from features.workspace.repository import initialize_accounts
         initialize_accounts()
         with engine.begin() as conn:
             conn.execute(text("SELECT pg_advisory_xact_lock(842613905)"))
@@ -85,8 +85,8 @@ def init_db():
                             models.AssistantChunk.__table__],
                 )
         return
-    from services.asset_types import ASSET_TYPE_VALUES
-    from services.transaction_rules import ACTION_CONSTRAINT, ALLOWED_ACTIONS
+    from shared.assets.types import ASSET_TYPE_VALUES
+    from features.transactions.rules import ACTION_CONSTRAINT, ALLOWED_ACTIONS
 
     with engine.begin() as conn:
         if conn.dialect.name == "postgresql":
