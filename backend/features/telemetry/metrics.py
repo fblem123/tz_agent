@@ -22,6 +22,8 @@ queue_message = ContextVar("queue_message", default=None)
 API_LATENCY = Histogram("tz_api_seconds", "API latency in seconds", ["route", "method"])
 API_REQUESTS = Counter("tz_api_requests", "API requests by outcome", ["route", "method", "status"])
 MODEL_LATENCY = Histogram("tz_model_seconds", "Model HTTP attempt latency", ["kind", "outcome"])
+RAG_RETRIEVAL = Histogram("tz_rag_retrieval_seconds", "Knowledge retrieval duration", ["strategy", "outcome"])
+RAG_ANSWERS = Counter("tz_rag_answers", "Knowledge question outcomes", ["outcome"])
 SSE_EVENTS = Counter("tz_sse_events", "SSE terminal or retry events", ["outcome"])
 MODEL_TOKENS = Counter("tz_model_tokens", "Tokens reported by provider", ["kind", "direction"])
 

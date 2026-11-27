@@ -1,8 +1,7 @@
 """Assistant question and answer history scoped to the current ledger."""
-from sqlalchemy import func, select
-
 from database import workspace_session
 from models import AssistantTurn
+from sqlalchemy import func, select
 
 
 def list_conversations():
@@ -27,6 +26,15 @@ def conversation_turns(conversation_id):
                           .where(AssistantTurn.conversation_id == str(conversation_id))
                           .order_by(AssistantTurn.id))
         return [{"id": row.id, "question": row.question, "result": row.result} for row in rows]
+
+
+def recent_knowledge_context(conversation_id):
+    with workspace_session() as db:
+        rows = db.execute(select(AssistantTurn.question, AssistantTurn.result)
+                          .where(AssistantTurn.conversation_id == str(conversation_id))
+                          .order_by(AssistantTurn.id.desc()).limit(4))
+        return next(((question, result.get("knowledge_topic", question)) for question, result in rows
+                     if result.get("citations")), None)
 
 
 def save_turn(conversation_id, question, result):

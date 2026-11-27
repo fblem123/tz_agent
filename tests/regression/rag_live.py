@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+import resource
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
@@ -45,7 +46,7 @@ async def evaluate():
                     if expected == "不计入分母":
                         passed = passed and not result["message"].lstrip().startswith(("会。", "会，", "是的", "计入。"))
                 else:
-                    passed = not citations and result["message"] == NO_EVIDENCE
+                    passed = not citations and result["message"].startswith(NO_EVIDENCE)
                 print(json.dumps({
                     "question": question, "passed": passed, "sources": len(sources),
                     "ms": round((monotonic() - started) * 1000), "answer": result["message"],
@@ -56,7 +57,9 @@ async def evaluate():
         for (question, _, _), outcome in zip(CASES, outcomes):
             if isinstance(outcome, BaseException):
                 print(json.dumps({"question": question, "error": type(outcome).__name__}, ensure_ascii=False))
-        assert all(outcome is True for outcome in outcomes)
+        passed = sum(outcome is True for outcome in outcomes)
+        print(json.dumps({"passed": passed, "cases": len(CASES), "max_rss_kib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss}))
+        assert passed == len(CASES)
 
 
 if __name__ == "__main__":

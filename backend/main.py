@@ -15,6 +15,7 @@ from features.telemetry import api as internal_telemetry
 from features.transactions import api as transactions
 from features.watchlist import api as watchlist
 from features.workspace import api as workspace_access
+from integrations.model.embeddings import validate_configuration as validate_embedding_configuration
 from integrations.model.providers import configured_generator
 from features.assistant.portfolio import load_industries
 from integrations.http_client import close_http_client, init_http_client
@@ -24,6 +25,7 @@ from features.telemetry.metrics import RequestTelemetry
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    validate_embedding_configuration()
     init_db()
     await init_http_client()
     try:

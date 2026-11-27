@@ -148,7 +148,10 @@ async def query(request: Request, owner: str = Depends(owner_dependency)):
                 yield _event("error", {"code": "model_unconfigured", "message": "模型未配置，请联系管理员填写服务地址、模型名和凭据。"})
                 return
             async with asyncio.timeout(REQUEST_TIMEOUT):
-                result = await answer(model, body.question, body.mode, owner, request.app.state.assistant_industries)
+                result = await answer(
+                    model, body.question, body.mode, owner, request.app.state.assistant_industries,
+                    body.conversation_id,
+                )
             if body.conversation_id is not None:
                 turn_id = await asyncio.to_thread(save_turn, body.conversation_id, body.question, result)
                 result = {**result, "turn_id": turn_id}

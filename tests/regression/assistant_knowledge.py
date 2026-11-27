@@ -11,14 +11,19 @@ tmp = tempfile.TemporaryDirectory()
 os.environ.update(DATABASE_URL=f"sqlite:///{tmp.name}/knowledge.db", AI_SESSION_SECURE="false",
                   AI_OWNER_ACCESS_TOKEN="knowledge-fixture-" * 3)
 from main import app
-from features.assistant.knowledge import EvidenceLine, KnowledgeAnswer, chunk_document
+from features.assistant.knowledge import EvidenceLine, GroundedClaim, KnowledgeAnswer, chunk_document, retrieve
 
 path = "/api/assistant/documents"
 query = "/api/assistant/query"
 thread = str(uuid4())
 
-def ask(client, question, expected_event="result"):
-    response = client.post(query, json={"mode": "knowledge", "question": question, "conversation_id": thread})
+def grounded(text, source=1, line=1, missing=None):
+    return KnowledgeAnswer(claims=[GroundedClaim(text=text, evidence=[EvidenceLine(source_id=source, line=line)])],
+                           missing=missing or [])
+
+
+def ask(client, question, expected_event="result", conversation_id=thread):
+    response = client.post(query, json={"mode": "knowledge", "question": question, "conversation_id": conversation_id})
     assert response.status_code == 200, response.text
     frames = dict((event[7:], json.loads(data[6:])) for event, data in
                   (frame.splitlines() for frame in response.text.strip().split("\n\n")))
@@ -43,30 +48,34 @@ with TestClient(app) as client:
 
     model = AsyncMock()
     app.state.assistant_model = model
-    model.generate.return_value = KnowledgeAnswer(answer="上限为百分之二十。",
-        evidence=[EvidenceLine(source_id=1, line=1)])
+    model.generate.return_value = grounded("上限为百分之二十。")
     result = ask(client, "风险预算上限是多少？")
     cite = result["citations"][0]
+    assert result["message"] == "上限为百分之二十。 [1]"
     assert (cite["heading"], cite["start_line"], cite["end_line"]) == ("仓位管理 / 风险预算", 4, 4), cite
     assert cite["quote"] == "单一行业的风险预算上限为百分之二十。"
     sent = json.loads(model.generate.call_args.args[0].text)
     assert sent["sources"] == [{"id": 1, "lines": {"1": "单一行业的风险预算上限为百分之二十。"}}], sent
-    assert "资料" in model.generate.call_args.args[0].instructions
-    model.generate.return_value = KnowledgeAnswer(answer="伪造", evidence=[EvidenceLine(source_id=6, line=1)])
-    assert ask(client, "风险预算", "error")["code"] == "model_failed"
-    model.generate.return_value = KnowledgeAnswer(answer="伪造",
-        evidence=[EvidenceLine(source_id=1, line=4)])
-    assert ask(client, "风险预算", "error")["code"] == "model_failed"
-    model.generate.return_value = KnowledgeAnswer(answer="", evidence=[])
+    for invalid in (grounded("伪造", source=6), grounded("伪造", line=4), grounded("上限为 80%。")):
+        model.generate.return_value = invalid
+        assert ask(client, "风险预算", "error")["code"] == "model_failed"
+    model.generate.return_value = grounded("上限为百分之二十。", missing=["执行人"])
+    follow_up = ask(client, "那上限和执行人呢？")
+    assert follow_up["message"].endswith("资料未能确认：执行人")
+    assert json.loads(model.generate.call_args.args[0].text)["previous_questions"] == ["风险预算上限是多少？"]
+    model.generate.reset_mock()
+    assert not ask(client, "那执行人呢？", conversation_id=str(uuid4()))["citations"]
+    model.generate.assert_not_awaited()
+    model.generate.return_value = KnowledgeAnswer(claims=[], missing=["执行人"])
     assert not ask(client, "风险预算的执行人是谁")["citations"]
+    assert "previous_questions" not in json.loads(model.generate.call_args.args[0].text)
     model.generate.reset_mock()
     assert not ask(client, "geothermal")["citations"]
     model.generate.assert_not_awaited()
     assert client.put(detail, json={**document, "content": "铜矿库存需要逐日核对。"}).status_code == 200
     assert not ask(client, "风险预算")["citations"]
     model.generate.assert_not_awaited()
-    model.generate.return_value = KnowledgeAnswer(answer="逐日核对。",
-        evidence=[EvidenceLine(source_id=1, line=1)])
+    model.generate.return_value = grounded("逐日核对。")
     assert ask(client, "铜矿库存")["citations"][0]["excerpt"].startswith("铜矿")
     assert client.delete(detail).status_code == 204
     assert client.get(detail).status_code == 404
@@ -75,6 +84,14 @@ with TestClient(app) as client:
     model.generate.assert_not_awaited()
     history = client.get(f"/api/assistant/conversations/{thread}").json()
     assert history[0]["result"]["citations"][0]["excerpt"] == cite["excerpt"]
+    assert client.post(path, json={**document, "content": (
+        "## 备份维护\n增量备份每晚执行。\n\n上线期间必须冻结写入。\n\n## 其他\n测试环境随时可重建。"
+    )}).status_code == 201
+    matches = retrieve("增量备份什么时候执行")
+    assert matches[0]["excerpt"] == "增量备份每晚执行。", matches
+    assert any(source["excerpt"] == "上线期间必须冻结写入。" for source in matches), matches
+    assert all(source["heading"] != "其他" for source in matches), matches
+
 cleaned = list(chunk_document(
     "---\ntitle: ignored\n---\n# 章节\n正文\n<!-- 注释\n# 跳过\n-->\n```txt\n# 示例\n```\n后续说明", True,
 ))

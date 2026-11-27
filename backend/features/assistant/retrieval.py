@@ -1,8 +1,12 @@
-"""Hybrid lexical and domain-concept retrieval with an evidence reranker."""
+"""Keyword and semantic recall, evidence reranking and local context expansion."""
 import re
 import unicodedata
 from collections import Counter
-from heapq import nlargest
+from dataclasses import dataclass
+from heapq import heappush, heapreplace, nlargest
+from itertools import islice
+
+from integrations.model import embeddings
 
 from features.assistant import knowledge_repository as repository
 
@@ -50,47 +54,141 @@ def _expanded(concepts):
     return {token for index in concepts for alias in CONCEPTS[index] for token in tokens(alias)} - GENERIC
 
 
-def retrieve(question, limit):
-    query = set(list(dict.fromkeys(tokens(question)))[:32]) - GENERIC
-    concepts = active_concepts(question)
-    search_terms = query | _expanded(concepts)
-    if not search_terms:
+FOLLOW_UP = re.compile(
+    r"^(?:那(?:么|如果|要是)?|再问|接着|刚才|上面|前面|同样|另外呢)|"
+    r"(?:这个|这种|那个|它|上述|上一个|上一笔|前者|后者|刚才|同一个)|"
+    r"^(?:如果|要是).{1,48}呢[？?]?$|^[\w/.-]{1,18}呢[？?]?$"
+)
+CONDITIONS = re.compile(
+    r"/[a-z][a-z0-9/_-]*|\b(?:sh|sz|bj)\d{6}\b|\b\d{6}(?:\.(?:sh|sz|bj|of))?\b|"
+    r"\d{4}[-年]\d{1,2}[-月]\d{1,2}日?|\d+(?:\.\d+)?%|\b(?:http\s*)?[1-5]\d{2}\b|"
+    r"(?<![a-z])(?:idempotency-key|stock|fund)(?![a-z])|今天|昨日|昨天|当日|盘中|场内|场外|卖出|买入"
+)
+SHORTLIST = 24
+VECTOR_MINIMUM = 0.44
+
+
+@dataclass
+class Candidate:
+    key: int
+    ordinal: int
+    digest: str
+    source: dict
+    lexical: float
+    concepts: int
+    body_hits: int
+    condition_hits: int
+    semantic: float
+
+
+def is_follow_up(question):
+    return FOLLOW_UP.search(question.strip()) is not None and len(question) <= 160
+
+
+def keywords(text):
+    return set(list(dict.fromkeys(tokens(text)))[:32]) - GENERIC
+
+
+def _make_candidate(row, semantic, query, inherited, concepts, conditions):
+    chunk, title, filename, digest = row
+    body = Counter(tokens(chunk.content))
+    heading = set(tokens(chunk.heading))
+    source_concepts = active_concepts(f"{chunk.heading} {chunk.content}")
+    exact_body = query & body.keys()
+    exact_heading = query & heading
+    concepts_in_source = concepts & source_concepts
+    inherited_hits = inherited & (body.keys() | heading)
+    lexical = sum(2 + min(2, body[term]) for term in exact_body) + len(exact_heading)
+    lexical += 2 * len(concepts_in_source) + 0.5 * len(inherited_hits)
+    keyword_match = concepts_in_source or len(exact_body | exact_heading) >= 2 or any(
+        term.isascii() and len(term) >= 3 for term in exact_body
+    ) or len(inherited_hits) >= 3
+    text_conditions = set(CONDITIONS.findall(normalize(f"{chunk.heading} {chunk.content}")))
+    source = {"document_id": chunk.document_id, "title": title, "filename": filename,
+              "heading": chunk.heading, "start_line": chunk.start_line,
+              "end_line": chunk.end_line, "excerpt": chunk.content}
+    return Candidate(chunk.id, chunk.ordinal, digest, source, lexical if keyword_match else 0,
+                     len(concepts_in_source), len(exact_body), len(conditions & text_conditions), semantic)
+
+
+def _keep(heap, score, candidate):
+    item = (score, -candidate.key, candidate)
+    if len(heap) < SHORTLIST:
+        heappush(heap, item)
+    elif item[:2] > heap[0][:2]:
+        heapreplace(heap, item)
+
+
+def retrieve(question, limit, topics=(), cancel=None):
+    query = keywords(question)
+    inherited = keywords(" ".join(topics)) - query
+    concepts = active_concepts(question) | active_concepts(" ".join(topics))
+    search_terms = query | inherited | _expanded(concepts)
+    conditions = set(CONDITIONS.findall(normalize(question)))
+    dense = embeddings.enabled()
+    if not search_terms and not dense:
         return []
-    # Each recall channel retains a small shortlist. Only those candidates are reranked.
-    lexical = []
-    conceptual = []
-    for chunk, title, filename in repository.matching_chunks(search_terms):
-        body = Counter(tokens(chunk.content))
-        heading = set(tokens(chunk.heading))
-        source_concepts = active_concepts(f"{chunk.heading} {chunk.content}")
-        exact_body = query & body.keys()
-        exact_heading = query & heading
-        concepts_in_source = concepts & source_concepts
-        lexical_score = sum(2 + min(2, body[term]) for term in exact_body) + len(exact_heading)
-        concept_score = len(concepts_in_source)
-        if not concept_score and len(exact_body | exact_heading) < 2 and not any(
-            term.isascii() and len(term) >= 3 for term in exact_body
-        ):
-            continue
-        source = {"document_id": chunk.document_id, "title": title, "filename": filename,
-                  "heading": chunk.heading, "start_line": chunk.start_line,
-                  "end_line": chunk.end_line, "excerpt": chunk.content}
-        candidate = (chunk.id, lexical_score, concept_score, len(exact_body), source)
-        if lexical_score:
-            lexical.append(candidate)
-        if concept_score:
-            conceptual.append(candidate)
-    lexical = nlargest(24, lexical, key=lambda row: (row[1], -row[0]))
-    conceptual = nlargest(24, conceptual, key=lambda row: (row[2], row[1], -row[0]))
-    merged = {row[0]: row for row in lexical + conceptual}
-    lexical_ranks = {row[0]: index for index, row in enumerate(lexical, 1)}
-    concept_ranks = {row[0]: index for index, row in enumerate(conceptual, 1)}
+    question_text = "；".join([question, *(topic[:160] for topic in topics)])
+    vector = embeddings.query_vector(question_text) if dense else None
+    keyword, semantic = [], []
+    rows = repository.search_chunks(None if dense else search_terms)
+    try:
+        while batch := list(islice(rows, 12)):
+            if cancel is not None and cancel.is_set():
+                return []
+            scores = embeddings.passage_scores(vector, [
+                f"{row[1]}\n{row[0].heading}\n{row[0].content}" for row in batch
+            ]) if dense else [0.0] * len(batch)
+            for row, score in zip(batch, scores):
+                candidate = _make_candidate(row, score, query, inherited, concepts, conditions)
+                if candidate.lexical:
+                    _keep(keyword, candidate.lexical, candidate)
+                if score >= VECTOR_MINIMUM:
+                    _keep(semantic, score, candidate)
+    finally:
+        rows.close()
+
+    keyword_ranks = {row.key: index for index, (_, _, row) in enumerate(sorted(keyword, reverse=True), 1)}
+    semantic_ranks = {row.key: index for index, (_, _, row) in enumerate(sorted(semantic, reverse=True), 1)}
+    merged = {row.key: row for _, _, row in keyword + semantic}
 
     def evidence_rank(row):
-        key, _, concept_score, body_hits, _ = row
-        fusion = (1 / (12 + lexical_ranks[key]) if key in lexical_ranks else 0)
-        fusion += (1 / (12 + concept_ranks[key]) if key in concept_ranks else 0)
-        return fusion + 0.13 * concept_score + 0.03 * body_hits, -key
+        fusion = sum(1 / (12 + ranks[row.key]) for ranks in (keyword_ranks, semantic_ranks) if row.key in ranks)
+        return (fusion + 0.13 * row.concepts + 0.03 * row.body_hits + 0.09 * row.condition_hits
+                + 0.26 * max(0, row.semantic - VECTOR_MINIMUM)), -row.key
 
-    return [{"id": rank, **row[4]} for rank, row in
-            enumerate(nlargest(limit, merged.values(), key=evidence_rank), 1)]
+    ranked = nlargest(SHORTLIST, merged.values(), key=evidence_rank)
+    selected = []
+    seen = set()
+    for candidate in ranked:
+        text = normalize(candidate.source["excerpt"]).strip()
+        if text not in seen:
+            selected.append(candidate)
+            seen.add(text)
+        if len(selected) >= limit:
+            break
+    seeds = selected[:2]
+    neighbors = repository.neighboring_chunks([
+        (row.source["document_id"], row.digest, row.source["heading"], row.ordinal) for row in seeds
+    ])
+    for row in sorted(neighbors, key=lambda item: (item[0].document_id, item[0].ordinal)):
+        chunk = row[0]
+        text = normalize(chunk.content).strip()
+        if text in seen or not chunk.heading:
+            continue
+        candidate = _make_candidate(row, 0, query, inherited, concepts, conditions)
+        sibling = next(seed for seed in seeds if seed.source["document_id"] == chunk.document_id
+                       and seed.source["heading"] == chunk.heading and abs(seed.ordinal - chunk.ordinal) == 1)
+        consecutive = (chunk.start_line <= sibling.source["end_line"] + 2
+                       and chunk.end_line >= sibling.source["start_line"] - 2)
+        if not consecutive:
+            continue
+        if len(selected) == limit:
+            relevant = candidate.condition_hits or re.search(r"例外|前提|仅限|否则|必须", chunk.content)
+            if not relevant or len(selected) <= len(seeds):
+                continue
+            selected[-1] = candidate
+        else:
+            selected.append(candidate)
+        break
+    return [{"id": rank, **row.source} for rank, row in enumerate(selected, 1)]

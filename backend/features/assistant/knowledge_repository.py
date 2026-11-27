@@ -1,10 +1,9 @@
 from uuid import uuid4
 
-from sqlalchemy import delete, or_, select
-from sqlalchemy.exc import IntegrityError
-
 from database import workspace_session
 from models import AssistantChunk, AssistantDocument
+from sqlalchemy import delete, or_, select
+from sqlalchemy.exc import IntegrityError
 
 
 class DuplicateDocument(Exception):
@@ -72,11 +71,29 @@ def delete_document(document_id):
         db.delete(row)
 
 
-def matching_chunks(query_terms):
+def search_chunks(query_terms=None):
+    statement = (select(AssistantChunk, AssistantDocument.title, AssistantDocument.filename, AssistantDocument.digest)
+                 .join(AssistantDocument))
+    if query_terms is not None:
+        statement = statement.where(or_(*(
+            AssistantChunk.terms.contains(f" {term} ") for term in sorted(query_terms)
+        )))
     with workspace_session() as db:
-        rows = db.execute(select(AssistantChunk, AssistantDocument.title, AssistantDocument.filename)
-                          .join(AssistantDocument)
-                          .where(or_(*(AssistantChunk.terms.contains(f" {term} ") for term in sorted(query_terms))))
-                          .execution_options(yield_per=128))
+        yield from db.execute(statement.execution_options(yield_per=64))
 
-        yield from rows
+
+def neighboring_chunks(seeds):
+    if not seeds:
+        return []
+    with workspace_session() as db:
+        return db.execute(
+            select(AssistantChunk, AssistantDocument.title, AssistantDocument.filename, AssistantDocument.digest)
+            .join(AssistantDocument)
+            .where(or_(*(
+                (AssistantChunk.document_id == document_id)
+                & (AssistantDocument.digest == digest)
+                & (AssistantChunk.heading == heading)
+                & (AssistantChunk.ordinal.in_([ordinal - 1, ordinal + 1]))
+                for document_id, digest, heading, ordinal in seeds
+            )))
+        ).all()
