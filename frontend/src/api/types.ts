@@ -61,6 +61,8 @@ export interface Holding extends HoldingRecord {
   cost_amount?: Amount
   profit_rate?: Amount
   quote_status?: "available" | "missing" | "stale"
+  stock_day_date?: string | null
+  quote_time?: string | null
   fund_nav_date?: string | null
   fund_previous_nav_date?: string | null
   day_profit?: Amount

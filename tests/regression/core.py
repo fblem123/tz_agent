@@ -21,7 +21,7 @@ os.environ.update(DATABASE_URL=os.environ.get("CORE_REGRESSION_DATABASE_URL") or
 from database import SessionLocal, engine, init_db  # noqa: E402
 from main import app  # noqa: E402
 from features.transactions.service import ACCOUNT_ID, _market_today, _sync_to_portfolio  # noqa: E402
-from models import FundPeriod, Holding, StrategyPreset, Transaction, TransactionRequest, WatchItem  # noqa: E402
+from models import FundPeriod, Holding, StockDay, StrategyPreset, Transaction, TransactionRequest, WatchItem  # noqa: E402
 from shared.assets.codes import normalize_fund_code, normalize_stock_code  # noqa: E402
 from features.portfolio.valuation import CHINA_TIME, summarize_valuations  # noqa: E402
 from features.market.analysis import analyze_fund, analyze_stock  # noqa: E402
@@ -48,7 +48,7 @@ class Core(unittest.TestCase):
 
     def setUp(self):
         with SessionLocal() as db:
-            for table in (TransactionRequest, FundPeriod, Holding, WatchItem, StrategyPreset, Transaction):
+            for table in (TransactionRequest, FundPeriod, StockDay, Holding, WatchItem, StrategyPreset, Transaction):
                 db.query(table).delete()
             db.commit()
 
@@ -651,6 +651,91 @@ class Core(unittest.TestCase):
         })
         self.assertIn("第 3 行", response["detail"])
         self.assertEqual(self.holding("sh600036")["shares"], 3)
+
+    def test_stock_day_uses_opening_and_all_confirmed_trades(self):
+        today = _market_today().isoformat()
+        scenarios = (
+            ("首次买入", 0, [("buy", 100, 10, 2)], 100, 198),
+            ("历史仓位加仓", 100, [("buy", 100, 10, 0)], 200, 300),
+            ("部分卖出", 100, [("sell", 30, 12, 2)], 70, 98),
+            ("全部卖出", 100, [("sell", 100, 12, 2)], 0, 98),
+            ("当日买卖", 0, [("buy", 100, 10, 2), ("sell", 40, 11.5, 1)], 60, 177),
+            ("多笔不同价格", 100, [("buy", 20, 8, 1), ("buy", 80, 10.5, 2)], 200, 297),
+        )
+        for index, (case, opening, trades, closing, expected) in enumerate(scenarios):
+            with self.subTest(case=case):
+                code = f"60003{index}"
+                if opening:
+                    self.call("POST", "/api/portfolio", json={
+                        "type": "stock", "code": code, "shares": opening, "cost_price": 9,
+                    })
+                for action, shares, price, fee in trades:
+                    self.call("POST", "/api/transactions", json={
+                        "type": "stock", "code": code, "date": today, "action": action,
+                        "shares": shares, "price": price, "fee": fee, "sync_portfolio": True,
+                    })
+                symbol = "sh" + code
+                with patch("features.portfolio.service.fetch_stocks", AsyncMock(return_value={
+                    symbol: {**STOCK, "quote_time": datetime.now(CHINA_TIME).strftime("%Y%m%d%H%M%S")},
+                })):
+                    holding = self.holding(symbol)
+                    self.assertEqual(holding["shares"], closing)
+                    self.assertIsNone(holding["day_profit"])
+                    self.call("PUT", f"/api/portfolio/{holding['id']}/stock-day", json={
+                        "opening_shares": opening, "trade_date": today, "confirmed": True,
+                    })
+                    self.assertEqual(self.holding(symbol)["day_profit"], expected)
+
+    def test_stock_day_becomes_unavailable_on_trade_change_or_next_day(self):
+        market_now = datetime.now(CHINA_TIME)
+        today = market_now.date().isoformat()
+        trade = {"type": "stock", "code": "600036", "date": today, "action": "buy",
+                 "shares": 10, "price": 10, "sync_portfolio": True}
+        self.call("POST", "/api/transactions", json=trade)
+        holding = self.holding("sh600036")
+        url = f"/api/portfolio/{holding['id']}/stock-day"
+        body = {"opening_shares": 0, "trade_date": today, "confirmed": True}
+        quote = {"sh600036": {**STOCK, "quote_time": market_now.strftime("%Y%m%d%H%M%S")}}
+        with patch("features.portfolio.service.fetch_stocks", AsyncMock(return_value=quote)):
+            self.call("PUT", url, 422, json={**body, "opening_shares": 1})
+            self.call("PUT", url, json=body)
+            self.assertEqual(self.holding("sh600036")["day_profit"], 20)
+            quote["sh600036"]["price"] = 13
+            self.assertEqual(self.holding("sh600036")["day_profit"], 30)
+            quote["sh600036"]["prev_close"] = 12
+            self.assertIsNone(self.holding("sh600036")["day_profit"])
+            quote["sh600036"].update(price=12, prev_close=11)
+            tomorrow = market_now + timedelta(days=1)
+            with patch("features.portfolio.valuation.datetime", wraps=datetime) as clock:
+                clock.now.return_value = tomorrow
+                self.assertIsNone(self.holding("sh600036")["day_profit"])
+                quote["sh600036"]["quote_time"] = tomorrow.strftime("%Y%m%d%H%M%S")
+                self.assertIsNone(self.holding("sh600036")["day_profit"])
+            quote["sh600036"]["quote_time"] = market_now.strftime("%Y%m%d%H%M%S")
+            pending = self.call("POST", "/api/transactions", json={**trade, "sync_portfolio": False})
+            self.assertIsNone(self.holding("sh600036")["day_profit"])
+            self.call("PUT", url, 422, json=body)
+            self.call("POST", f"/api/transactions/{pending['id']}/sync")
+            self.assertIsNone(self.holding("sh600036")["day_profit"])
+            self.call("PUT", url, json=body)
+            self.assertEqual(self.holding("sh600036")["day_profit"], 40)
+            quote["sh600036"]["prev_close"] = None
+            self.assertIsNone(self.holding("sh600036")["day_profit"])
+            self.call("PUT", url, 409, json=body)
+
+    def test_stock_day_dividend_requires_unadjusted_reference_confirmation(self):
+        self.seed_stock(shares=100)
+        today = _market_today().isoformat()
+        self.call("POST", "/api/transactions", json={
+            "type": "stock", "code": "600036", "date": today, "action": "dividend",
+            "amount": 25, "fee": 1, "sync_portfolio": True,
+        })
+        holding = self.holding("sh600036")
+        url = f"/api/portfolio/{holding['id']}/stock-day"
+        body = {"opening_shares": 100, "trade_date": today, "confirmed": True}
+        self.call("PUT", url, 422, json=body)
+        self.call("PUT", url, json={**body, "include_cash_dividends": True})
+        self.assertEqual(self.holding("sh600036")["day_profit"], 124)
 
     def test_fund_period_requires_evidence_and_separates_nav_dates(self):
         today = datetime.now(CHINA_TIME).date()

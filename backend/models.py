@@ -51,6 +51,19 @@ class FundPeriod(Base):
     evidence = Column(JSON, nullable=False)
 
 
+class StockDay(Base):
+    __tablename__ = "stock_days"
+
+    holding_id = Column(Integer, primary_key=True)
+    trade_date = Column(Date, primary_key=True)
+    code = Column(String(20), nullable=False)
+    opening_shares = Column(String(32), nullable=False)
+    previous_close = Column(String(32), nullable=False)
+    confirmed_quote_time = Column(String(14), nullable=False)
+    trade_digest = Column(String(64), nullable=False)
+    include_cash_dividends = Column(Integer, nullable=False)
+
+
 class Transaction(Base):
     __tablename__ = "transactions"
     __table_args__ = (

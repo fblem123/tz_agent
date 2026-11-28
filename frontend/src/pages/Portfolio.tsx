@@ -5,6 +5,7 @@ import type { Holding, HoldingInput, Portfolio as PortfolioData } from '../api/t
 import { useState, useEffect, useMemo, useRef } from 'react'
 import {
   Table,
+  Checkbox,
   Button,
   Modal,
   Form,
@@ -50,6 +51,9 @@ export default function Portfolio() {
   const [seeding, setSeeding] = useState(false)
   const [tabFilter, setTabFilter] = useState('all')
   const [modalOpen, setModalOpen] = useState(false)
+  const [stockDay, setStockDay] = useState<Holding | null>(null)
+  const [stockDaySaving, setStockDaySaving] = useState(false)
+  const [stockForm] = Form.useForm<{ opening_shares: number; confirmed: boolean; include_cash_dividends: boolean }>()
   const [fundPeriod, setFundPeriod] = useState<Holding | null>(null)
   const [editItem, setEditItem] = useState<Holding | null>(null)
   const [form] = Form.useForm<Omit<HoldingInput, 'buy_date'> & { buy_date?: Dayjs }>()
@@ -77,6 +81,25 @@ export default function Portfolio() {
   useEffect(() => {
     load(latestRequest.current > 0)
   }, [quoteRefreshTick])
+
+  async function saveStockDay() {
+    if (stockDaySaving || !stockDay?.stock_day_date) return
+    const data = await stockForm.validateFields().catch(() => null)
+    if (!data?.confirmed) return
+    setStockDaySaving(true)
+    try {
+      await portfolioApi.saveStockDay(stockDay.id, {
+        trade_date: stockDay.stock_day_date, opening_shares: data.opening_shares, confirmed: true,
+        include_cash_dividends: Boolean(data.include_cash_dividends),
+      })
+      setStockDay(null)
+      void load()
+    } catch (error) {
+      message.error(apiErrorMessage(error, '保存股票收益依据失败。'))
+    } finally {
+      setStockDaySaving(false)
+    }
+  }
 
   const openAdd = () => {
     setEditItem(null)
@@ -169,6 +192,7 @@ export default function Portfolio() {
   const holdings = data.holdings || []
   const summary = data.summary || {}
   const stocks = useMemo(() => holdings.filter((h) => h.type === 'stock'), [holdings])
+  const stocksWithDayQuote = stocks.filter((holding) => holding.stock_day_date)
   const funds = useMemo(() => holdings.filter((h) => h.type === 'fund'), [holdings])
 
   const filteredHoldings = useMemo(() => {
@@ -405,7 +429,7 @@ export default function Portfolio() {
           {v == null ? <span className="text-muted">暂缺</span> : <SignedMoney value={v} strong />}
           {row.fund_nav_date && <div className="text-muted">{row.fund_nav_date}</div>}
         </div>
-      ) : <SignedMoney value={v} strong />,
+      ) : v == null ? <span className="text-muted">暂缺</span> : <SignedMoney value={v} strong />,
     },
     {
       title: '持有总盈亏',
@@ -538,6 +562,16 @@ export default function Portfolio() {
                   maximumFractionDigits: 2,
                 })}`}
           </div>
+          {stocksWithDayQuote.length > 0 && (
+            <div className="kpi-foot">
+              <Button size="small" onClick={() => { stockForm.resetFields(); setStockDay(stocksWithDayQuote[0]) }}>
+                收益依据
+              </Button>
+            </div>
+          )}
+          {!!summary.unvalued_today_count && (
+            <div className="kpi-foot"><span>{summary.unvalued_today_count} 只股票日收益暂缺</span></div>
+          )}
           {funds.length > 0 && (
             <div className="kpi-foot">
               <span>基金按净值日核算，{summary.fund_daily_missing_count ?? funds.length} 只暂缺</span>
@@ -716,6 +750,38 @@ export default function Portfolio() {
           ))}
         </section>
       )}
+      {stockDay && (
+        <Modal title="股票日收益依据" open onCancel={() => setStockDay(null)} onOk={() => void saveStockDay()}
+          confirmLoading={stockDaySaving} okText="保存收益依据">
+          {stocksWithDayQuote.length > 1 && (
+            <Select aria-label="选择股票" value={stockDay.id}
+              options={stocksWithDayQuote.map((holding) => ({ value: holding.id, label: holding.name || holding.code }))}
+              onChange={(id) => {
+                const selected = stocksWithDayQuote.find((holding) => holding.id === id)
+                if (selected) {
+                  stockForm.resetFields()
+                  setStockDay(selected)
+                }
+              }} />
+          )}
+          <p>{stockDay.name || stockDay.code} · {stockDay.stock_day_date}</p>
+          <p>行情时间 {stockDay.quote_time?.slice(0, 19).replace('T', ' ')}（北京时间）
+            · 现价 <MoneyText value={stockDay.market?.price} /> · 昨收 <MoneyText value={stockDay.market?.prev_close} /></p>
+          <Form form={stockForm} layout="vertical">
+            <Form.Item name="opening_shares" label="开盘前持有股数" rules={[{ required: true }]}>
+              <InputNumber min={0} precision={4} />
+            </Form.Item>
+            <Form.Item name="confirmed" valuePropName="checked" rules={[{
+              validator: (_, checked) => checked ? Promise.resolve() : Promise.reject(new Error('请先核对成交记录。')),
+            }]}>
+              <Checkbox>确认期初股数及截至所示行情时间的已生效成交完整，流水按成交顺序同步，且期间无转仓、拆股等特殊事件</Checkbox>
+            </Form.Item>
+            <Form.Item name="include_cash_dividends" valuePropName="checked">
+              <Checkbox>纳入当日现金分红，已确认行情昨收未包含这笔分红调整</Checkbox>
+            </Form.Item>
+          </Form>
+        </Modal>
+      )}
       {fundPeriod && <FundPeriodDialog holding={fundPeriod} onClose={() => setFundPeriod(null)}
         onSaved={() => { setFundPeriod(null); void load() }} />}
 
@@ -781,7 +847,7 @@ export default function Portfolio() {
               </div>
               <Form.Item
                 name="buy_date"
-                label="建仓日期（今日建仓按成本价计算当日盈亏，历史仓位按昨收价计算）"
+                label="建仓日期（仅作持仓记录）"
                 rules={[{ required: true, message: '请选择买入日期' }]}
               >
                 <DatePicker style={{ width: '100%' }} disabledDate={(d) => d && d.isAfter(dayjs())} />

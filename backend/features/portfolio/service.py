@@ -13,7 +13,8 @@ from database import workspace_session
 from features.portfolio import repository
 from features.portfolio.fund_valuation import covers_ledger, nav_pair
 from features.portfolio.schemas import HoldingCreate, HoldingUpdate
-from features.portfolio.valuation import CHINA_TIME, QUOTE_MAX_AGE, load_valuations, summarize_valuations
+from features.portfolio.stock_valuation import calculate_day, decimal_value, trade_digest
+from features.portfolio.valuation import CHINA_TIME, QUOTE_MAX_AGE, quote_timestamp, load_valuations, summarize_valuations
 from integrations.market.funds import fetch_funds
 from integrations.market.stocks import fetch_stocks
 from shared.assets.codes import normalize_asset_code
@@ -120,6 +121,35 @@ async def save_fund_period(holding_id, body):
             if not covers_ledger(body, repository.fund_activity(db, code, pair[1], pair[0])):
                 raise ApplicationError(422, "期间确认记录未涵盖账本中的申赎，或该期间有现金分红，暂不能核算。")
             repository.save_fund_period(db, holding, body, pair)
+
+    await asyncio.to_thread(save)
+    return {"ok": True}
+
+
+async def save_stock_day(holding_id, body):
+    holdings = await repository.snapshot(holding_id=holding_id)
+    if not holdings or holdings[0].type != AssetType.STOCK:
+        raise ApplicationError(404, "股票持仓不存在。")
+    code = require_code(AssetType.STOCK, holdings[0].code)
+    quote = (await fetch_stocks([code])).get(code, {})
+    timestamp = quote_timestamp(quote.get("quote_time"))
+    now = datetime.now(CHINA_TIME)
+    previous = decimal_value(quote.get("prev_close"))
+    if not (timestamp and timestamp <= now and timestamp.date() == body.trade_date == now.date() and previous):
+        raise ApplicationError(409, "当日行情或昨收暂缺，请在取得同一交易日行情后重新确认。")
+
+    def save():
+        with workspace_session() as db, write_assets(db, "holdings", 409, "持仓正在更新，请重试。"):
+            lock_asset(db, AssetType.STOCK, code)
+            holding = repository.get(db, holding_id, lock=True)
+            if not holding or holding.type != AssetType.STOCK or normalize_asset_code(holding.type, holding.code) != code:
+                raise ApplicationError(404, "股票持仓不存在。")
+            trades = repository.stock_trades(db, code, body.trade_date)
+            if calculate_day(body.opening_shares, holding.shares, quote.get("price"), previous,
+                             trades, body.include_cash_dividends) is None:
+                raise ApplicationError(422, "期初股数与当日流水无法核对，或成交、费用和分红依据不完整。")
+            repository.save_stock_day(db, holding, body, timestamp.strftime("%Y%m%d%H%M%S"),
+                                      previous, trade_digest(trades))
 
     await asyncio.to_thread(save)
     return {"ok": True}

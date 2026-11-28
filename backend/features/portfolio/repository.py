@@ -2,7 +2,8 @@
 from sqlalchemy import delete, func, select, tuple_
 
 from database import read_rows
-from models import FundPeriod, Holding, Transaction
+from models import FundPeriod, Holding, StockDay, Transaction
+from shared.assets.codes import normalize_stock_code
 
 
 async def snapshot(limit=None, *, holding_id=None):
@@ -45,6 +46,8 @@ def flush(db):
 def remove(db, row):
     if row.type == "fund":
         db.execute(delete(FundPeriod).where(FundPeriod.holding_id == row.id))
+    elif row.type == "stock":
+        db.execute(delete(StockDay).where(StockDay.holding_id == row.id))
     db.delete(row)
 
 
@@ -109,3 +112,46 @@ async def fund_period_activity(evidence):
               if period.previous_nav_date < row.date <= period.nav_date]
         for key, period in evidence.items()
     }
+
+
+def _stock_trades(day):
+    return select(Transaction).where(
+        Transaction.type == "stock", Transaction.date == day,
+    ).order_by(Transaction.id)
+
+
+def stock_trades(db, code, day):
+    return [row for row in db.scalars(_stock_trades(day)) if normalize_stock_code(row.code) == code]
+
+
+async def stock_days(ids, day):
+    if not ids:
+        return {}
+    rows = await read_rows(select(StockDay).where(StockDay.holding_id.in_(ids), StockDay.trade_date == day))
+    return {row.holding_id: row for row in rows}
+
+
+async def stock_day_activity(evidence, day):
+    if not evidence:
+        return {}
+    codes = {row.code for row in evidence.values()}
+    rows = await read_rows(_stock_trades(day))
+    grouped = {}
+    for row in rows:
+        code = normalize_stock_code(row.code)
+        if code in codes:
+            grouped.setdefault(code, []).append(row)
+    return grouped
+
+
+def save_stock_day(db, holding, body, quote_time, previous_close, digest):
+    row = db.get(StockDay, (holding.id, body.trade_date))
+    if row is None:
+        row = StockDay(holding_id=holding.id, trade_date=body.trade_date)
+        db.add(row)
+    row.code = normalize_stock_code(holding.code)
+    row.opening_shares = str(body.opening_shares)
+    row.previous_close = str(previous_close)
+    row.confirmed_quote_time = quote_time
+    row.trade_digest = digest
+    row.include_cash_dividends = int(body.include_cash_dividends)

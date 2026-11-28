@@ -79,3 +79,12 @@ class FundPeriodInput(BaseModel):
         if balance != self.closing_shares:
             raise ValueError("按已确认申赎复算的期末份额与填写的期末份额不一致。")
         return self
+
+
+class StockDayInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    trade_date: date
+    opening_shares: Annotated[Decimal, Field(ge=0, max_digits=16, decimal_places=4)]
+    confirmed: Literal[True]
+    include_cash_dividends: bool = False

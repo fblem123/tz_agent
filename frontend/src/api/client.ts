@@ -42,6 +42,8 @@ export const portfolioApi = {
   create: (data: HoldingInput) => api.post<HoldingRecord>('/portfolio', data),
   update: (id: number, data: Partial<Omit<HoldingInput, 'type' | 'code'>>) => api.put<HoldingRecord>(`/portfolio/${id}`, data),
   remove: (id: number) => api.delete<{ ok: boolean }>(`/portfolio/${id}`),
+  saveStockDay: (id: number, data: { trade_date: string; opening_shares: number; confirmed: true;
+    include_cash_dividends: boolean }) => api.put<{ ok: boolean }>(`/portfolio/${id}/stock-day`, data),
   saveFundPeriod: (id: number, data: FundPeriodInput) => api.put<{ ok: boolean }>(`/portfolio/${id}/fund-period`, data),
   seedDemo: () => api.post<{ added: number }>('/portfolio/demo'),
   exportCsv: () => api.get<Blob>('/portfolio/export/csv', { responseType: 'blob' }),

@@ -84,6 +84,13 @@ class Acceptance(unittest.TestCase):
             self.assertEqual(replay.value.headers["idempotency-key"], key)
             expect(dialog).not_to_be_visible()
             self.assertEqual(len(read("/api/transactions")), 1)
+            page.goto(BASE + "/portfolio")
+            page.get_by_role("button", name="收益依据").click()
+            evidence = page.get_by_role("dialog", name="股票日收益依据")
+            evidence.get_by_label("开盘前持有股数").fill("0")
+            evidence.get_by_role("checkbox").first.check()
+            evidence.get_by_role("button", name="保存收益依据").click()
+            expect(evidence).not_to_be_visible()
             equity()
             print(profile, "trade pending, simulated timeout, idempotent retry and amounts PASS", flush=True)
 

@@ -91,7 +91,7 @@ def init_db():
                 Base.metadata.create_all(
                     conn.execution_options(schema_translate_map={None: schema}),
                     tables=[models.AssistantTurn.__table__, models.AssistantDocument.__table__,
-                            models.AssistantChunk.__table__, models.FundPeriod.__table__],
+                            models.AssistantChunk.__table__, models.FundPeriod.__table__, models.StockDay.__table__],
                 )
         return
     from shared.assets.types import ASSET_TYPE_VALUES
