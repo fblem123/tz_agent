@@ -1,5 +1,5 @@
 type WorkspaceAccess =
-  | { status: 'member'; session?: string }
+  | { status: 'member'; session?: string; tradeRetryScope?: string }
   | { status: 'guest' | 'error' }
 
 export async function readWorkspaceAccess(signal: AbortSignal): Promise<WorkspaceAccess> {
@@ -8,7 +8,9 @@ export async function readWorkspaceAccess(signal: AbortSignal): Promise<Workspac
     if (response.status === 401 || response.status === 403) return { status: 'guest' }
     if (response.ok) {
       const status = await response.json()
-      if (status.authenticated === true) return { status: 'member', session: status.workspace_session }
+      if (status.authenticated === true) {
+        return { status: 'member', session: status.workspace_session, tradeRetryScope: status.trade_retry_scope }
+      }
     }
   } catch {
     return { status: 'error' }

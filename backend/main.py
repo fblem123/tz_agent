@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from shared.errors import ApplicationError
 
-from database import check_database, init_db
+from database import check_database, init_db, workspace_id
 from features.assistant import api as assistant, knowledge_api as assistant_knowledge, mcp_api as mcp_access
 from features.market import api as market
 from features.portfolio import api as portfolio
@@ -15,6 +15,7 @@ from features.telemetry import api as internal_telemetry
 from features.transactions import api as transactions
 from features.watchlist import api as watchlist
 from features.workspace import api as workspace_access
+from features.workspace.session import session_key, sign
 from integrations.model.embeddings import validate_configuration as validate_embedding_configuration
 from integrations.model.providers import configured_generator
 from features.assistant.portfolio import load_industries
@@ -105,4 +106,6 @@ def access(request: Request):
     result = {"authenticated": True}
     if nonce := request.scope.get("workspace_nonce"):
         result["workspace_session"] = nonce
+        if key := session_key():
+            result["trade_retry_scope"] = sign(key, f"trade-retry:{workspace_id.get()}")
     return result

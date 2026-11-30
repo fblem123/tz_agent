@@ -42,6 +42,7 @@ class Browser(unittest.TestCase):
         self.trade_keys = []
         self.trade_payloads = []
         self.sync_keys = []
+        self.trade_rejection = False
         self.fail_trade_once = False
         self.fail_sync_once = False
         self.page.on("pageerror", lambda error: self.errors.append(str(error)))
@@ -131,7 +132,9 @@ class Browser(unittest.TestCase):
             self.trade_payloads.append(request.post_data_json)
             if self.fail_trade_once and len(self.trade_keys) == 1:
                 return route.abort()
-            return route.fulfill(json={**STOCK, "sync_portfolio": True})
+            if self.trade_rejection:
+                return route.fulfill(status=422, json={"detail": "请核对成交股数"})
+            return route.fulfill(json={**STOCK, **request.post_data_json, "sync_portfolio": True})
         if path == "/api/transactions/1/sync" and method == "POST":
             self.sync_keys.append(request.headers.get("idempotency-key"))
             if self.fail_sync_once and len(self.sync_keys) == 1:
@@ -400,13 +403,40 @@ class Browser(unittest.TestCase):
         dialog.locator('input[id$="amount"]').fill("1000")
         submit = dialog.get_by_role("button", name=re.compile(r"确\s*定"))
         submit.click()
-        expect(self.page.get_by_text("操作失败", exact=True)).to_be_visible()
-        submit.click()
+        warning = dialog.get_by_text("尚未确认提交结果，请勿重复创建，可原样重试")
+        expect(warning).to_be_visible()
+        expect(code).not_to_be_visible()
+        dialog.get_by_role("button", name="稍后重试").click()
+        button.click()
+        expect(warning).to_be_visible()
+        self.page.reload()
+        expect(warning).to_be_visible()
+        dialog.get_by_role("button", name="原样重试").click()
         expect(dialog).not_to_be_visible()
+        receipt = self.page.get_by_role("dialog", name="交易已入账")
+        expect(receipt.get_by_text("流水编号 #1", exact=False)).to_be_visible()
         self.assertEqual(len(self.trade_keys), 2)
         self.assertIsNotNone(self.trade_keys[0])
         self.assertEqual(self.trade_keys[0], self.trade_keys[1])
         self.assertEqual(self.trade_payloads[0], self.trade_payloads[1])
+
+    def test_ui11_rejected_transaction_can_be_corrected(self):
+        self.trade_rejection = True
+        self.visit("/transactions", "交易流水")
+        self.page.get_by_role("button", name="记一笔", exact=False).first.click()
+        dialog = self.page.get_by_role("dialog", name="快捷交易 / 建仓入账")
+        dialog.get_by_role("combobox").last.fill("600036")
+        self.page.locator(".ant-select-dropdown:visible").get_by_text("回归银行", exact=True).click()
+        submit = dialog.get_by_role("button", name=re.compile(r"确\s*定"))
+        submit.click()
+        expect(dialog.get_by_text("请核对成交股数")).to_be_visible()
+        shares = dialog.locator('input[id$="shares"]')
+        expect(shares).to_be_editable()
+        shares.fill("10")
+        self.trade_rejection = False
+        submit.click()
+        expect(self.page.get_by_role("dialog", name="交易已入账")).to_be_visible()
+        self.assertNotEqual(*self.trade_keys)
 
     def test_ui12_manual_sync_retry_reuses_request_key(self):
         self.fail_sync_once = True
@@ -435,6 +465,8 @@ class Browser(unittest.TestCase):
         self.assertNotIn("shares", edited.value.post_data_json)
         expect(dialog).not_to_be_visible()
 
+        self.page.get_by_role("dialog", name="交易流水已更新").get_by_role(
+            "button", name=re.compile(r"确\s*定")).click()
         self.page.get_by_role("button", name="批量导入").click()
         dialog = self.page.get_by_role("dialog", name="批量导入交易")
         payload = [{"type": "fund", "code": "000001", "action": "buy", "amount": 20, "date": "2025-01-02"}]

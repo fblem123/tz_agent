@@ -51,7 +51,7 @@ function ThemeIcon({ isDark }: { isDark: boolean }) {
 }
 
 export default function App() {
-  const access = useWorkspaceAccess()
+  const { access, tradeRetryScope } = useWorkspaceAccess()
   const [logoutError, setLogoutError] = useState('')
 
   async function signOut() {
@@ -79,7 +79,6 @@ export default function App() {
     setAutoRefresh,
     triggerRefresh,
     drawerTarget,
-    quickTradeTarget,
   } = useWorkspace()
 
   const activeNav = NAV_ITEMS.find((item) => item.path === route?.pathnameBase.toLowerCase()) || NAV_ITEMS[0]
@@ -248,7 +247,7 @@ export default function App() {
 
         <Suspense fallback={null}>
           {drawerTarget && <AnalysisDrawer />}
-          {quickTradeTarget && <QuickTradeModal />}
+          {access === 'member' && <QuickTradeModal key={tradeRetryScope} retryScope={tradeRetryScope} />}
         </Suspense>
       </div>
     </ConfigProvider>
