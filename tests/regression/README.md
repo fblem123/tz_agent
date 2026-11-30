@@ -2,6 +2,8 @@
 
 [v28 性能与资源报告](performance-report-v28.md)记录隔离环境的固定频率压测、容器资源以及单独的外部接口采样。
 
+[v30 上线验收报告](acceptance-report-v30.md)记录 A-01 至 A-04 原始场景、双视口复验和历史账目核对。
+
 [v28 上线验收报告](acceptance-report-v28.md)包含业务门槛、缺陷及桌面和手机端到端复跑命令。
 
 用例明细见 [cases.csv](cases.csv)。历史全项目回归见 [report.txt](report.txt)，本轮资产类型、估值及交易复测见 [asset-valuation-report.txt](asset-valuation-report.txt)。

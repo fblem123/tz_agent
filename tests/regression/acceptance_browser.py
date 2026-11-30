@@ -1,7 +1,9 @@
 """Browser acceptance against the real private workspace API and PostgreSQL."""
 import re
 import unittest
+from datetime import date, timedelta
 from pathlib import Path
+from uuid import uuid4
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -20,13 +22,24 @@ class Acceptance(unittest.TestCase):
         }
         with browser.new_context(ignore_https_errors=True, **options) as context:
             page = context.new_page()
+            page.set_default_timeout(10000)
 
-            def account_request(method, path):
+            def account_request(method, path, data=None):
                 access = context.request.get(BASE + "/api/access")
                 self.assertEqual(access.status, 200)
-                return context.request.fetch(BASE + path, method=method, headers={
-                    "X-Workspace-Session": access.json()["workspace_session"],
-                })
+                headers = {"X-Workspace-Session": access.json()["workspace_session"]}
+                if method == "POST" and path == "/api/transactions":
+                    headers["Idempotency-Key"] = str(uuid4())
+                return context.request.fetch(BASE + path, method=method, headers=headers, data=data)
+
+            def write(method, path, data):
+                response = account_request(method, path, data)
+                self.assertEqual(response.status, 200, response.text())
+                return response.json()
+
+            def holding(code):
+                return next(row for row in read("/api/portfolio")["holdings"] if row["code"] == code)
+
             def read(path):
                 response = account_request("GET", path)
                 self.assertEqual(response.status, 200)
@@ -74,21 +87,29 @@ class Acceptance(unittest.TestCase):
             expect(dialog.locator(".ant-btn-loading")).to_be_visible()
             self.assertEqual(len(held), 1)
             key = held[0].request.headers["idempotency-key"]
-            self.assertEqual(held[0].fetch().status, 200)
+            original = held[0].fetch()
+            self.assertEqual(original.status, 200)
+            committed = original.json()
             held[0].abort("timedout")
             warning = dialog.get_by_text("尚未确认提交结果，请勿重复创建，可原样重试")
             expect(warning).to_be_visible()
             page.unroute("**/api/transactions")
             page.reload()
             expect(warning).to_be_visible()
-            with page.expect_request(lambda request: request.method == "POST"
-                                     and request.url.endswith("/api/transactions")) as replay:
+            with (
+                page.expect_request(lambda req: req.method == "POST" and req.url.endswith("/api/transactions")) as replay,
+                page.expect_response(lambda res: res.request.method == "GET" and res.url.endswith("/api/transactions")),
+            ):
                 dialog.get_by_role("button", name="原样重试").click()
             self.assertEqual(replay.value.headers["idempotency-key"], key)
             self.assertEqual(replay.value.post_data, held[0].request.post_data)
-            expect(page.get_by_role("dialog", name="交易已入账")).to_be_visible()
+            receipt = page.get_by_role("dialog", name="交易已入账")
+            expect(receipt.get_by_text(f"流水编号 #{committed['id']}", exact=False)).to_be_visible()
+            expect(receipt.get_by_text("已同步至持仓组合")).to_be_visible()
             expect(dialog).not_to_be_visible()
-            self.assertEqual(len(read("/api/transactions")), 1)
+            self.assertEqual(read("/api/transactions"), [committed])
+            expect(page.get_by_role("row").filter(has_text="已联动")).to_have_count(1)
+            self.assertEqual(holding("sh600036")["shares"], 100)
             page.goto(BASE + "/portfolio")
             page.get_by_role("button", name="收益依据").click()
             evidence = page.get_by_role("dialog", name="股票日收益依据")
@@ -136,27 +157,115 @@ class Acceptance(unittest.TestCase):
             expect(protected.get_by_text("已同步至持仓，不可直接编辑或删除")).to_have_count(2)
             entries = read("/api/transactions")
             second_id = max(row["id"] for row in entries)
+            before = holding("sh600036")
             blocked = account_request("DELETE", f"/api/transactions/{second_id}")
             self.assertEqual(blocked.status, 409)
             self.assertEqual(blocked.json()["code"], "SYNCED_TRANSACTION_IMMUTABLE")
 
             def assert_protected_state():
                 self.assertEqual(read("/api/transactions"), entries)
-                self.assertEqual(read("/api/portfolio")["holdings"][0]["shares"], 200)
+                after = holding("sh600036")
+                self.assertEqual((after["shares"], after["cost_price"], after["cost_amount"]),
+                                 (200, before["cost_price"], before["cost_amount"]))
 
             page.reload()
             expect(protected).to_have_count(2)
             assert_protected_state()
-            page.get_by_role("button", name="退出登录").click()
+            print(profile, "A-01 two synced buys: deletion blocked and ledger unchanged after refresh", flush=True)
+
+            # v28 A-03 reproducer: a prior-day 100-share lot and a 100-share same-day buy at 10.
+            # The shared quote is 12 current and 11 previous close.
+            today = date.fromisoformat(holding("sh600036")["stock_day_date"])
+            for trade_date in (today - timedelta(days=1), today):
+                write("POST", "/api/transactions", {
+                    "type": "stock", "code": "600000", "name": "历史仓位验收银行",
+                    "date": trade_date.isoformat(), "action": "buy", "shares": 100, "price": 10,
+                    "sync_portfolio": True,
+                })
+            self.assertEqual(holding("sh600000")["shares"], 200)
+            self.assertIsNone(holding("sh600000")["day_profit"])
+            page.goto(BASE + "/portfolio")
+            mixed = page.get_by_role("row").filter(has_text="历史仓位验收银行")
+            expect(mixed.get_by_text("暂缺", exact=True)).to_be_visible()
+            mixed_holding = holding("sh600000")
+            write("PUT", f"/api/portfolio/{mixed_holding['id']}/stock-day", {
+                "trade_date": today.isoformat(), "opening_shares": 100, "confirmed": True,
+            })
+            page.reload()
+            expect(mixed.get_by_text("+¥300.00", exact=True)).to_be_visible()
+            print(profile, "A-03 historical plus same-day holdings confirmed", flush=True)
+
+            # v28 A-02 reproducer: each 110 closing balance belongs to a different NAV date.
+            fund_names = {"000001": "验收基金甲", "000002": "验收基金乙"}
+            for code, name in fund_names.items():
+                write("POST", "/api/portfolio", {
+                    "type": "fund", "code": code, "name": name, "holding_amount": 110, "yield_rate": 0,
+                })
+            page.reload()
+            for name in fund_names.values():
+                row = page.get_by_role("row").filter(has_text=name)
+                expect(row.get_by_text("暂缺", exact=True)).to_be_visible()
+            first_fund = page.get_by_role("row").filter(has_text=fund_names["000001"])
+            first_fund.get_by_role("button", name="收益依据").click()
+            evidence = page.get_by_role("dialog", name=f"基金收益依据 · {fund_names['000001']}")
+            evidence.get_by_label("期末金额（元）").fill("110")
+            evidence.get_by_role("checkbox").check()
+            evidence.get_by_role("button", name="保存收益依据").click()
+            expect(evidence).not_to_be_visible()
+            second_fund = holding("000002")
+            write("PUT", f"/api/portfolio/{second_fund['id']}/fund-period", {
+                "basis": "closing_amount", "amount": 110, "confirmed": True,
+                "nav_date": second_fund["fund_nav_date"], "previous_nav_date": second_fund["fund_previous_nav_date"],
+            })
+            page.reload()
+
+            def assert_yields():
+                portfolio = read("/api/portfolio")
+                by_code = {row["code"]: row for row in portfolio["holdings"]}
+                mixed_stock = by_code["sh600000"]
+                self.assertEqual((mixed_stock["shares"], mixed_stock["day_profit"]), (200, 300))
+                self.assertEqual(portfolio["summary"]["today_profit"], 300)
+                expect(mixed.get_by_text("+¥300.00", exact=True)).to_be_visible()
+                self.assertEqual([by_code[code]["day_profit"] for code in fund_names], [10, 10])
+                groups = portfolio["summary"]["fund_daily_by_date"]
+                self.assertEqual(groups, [
+                    {"nav_date": today.isoformat(), "profit": 10, "missing_count": 1, "incomplete": True},
+                    {"nav_date": (today - timedelta(days=1)).isoformat(), "profit": 10,
+                     "missing_count": 1, "incomplete": True},
+                ])
+                fund_totals = page.get_by_role("region", name="基金净值日收益")
+                for group in groups:
+                    line = fund_totals.get_by_text(group["nav_date"], exact=False)
+                    expect(line).to_contain_text("+¥10.00")
+                    expect(line).to_contain_text("1 只缺失或净值日期不同")
+                expect(fund_totals.get_by_text("+¥22.00", exact=True)).to_have_count(0)
+
+            assert_yields()
+            page.reload()
+            assert_yields()
+            final_entries = read("/api/transactions")
+            self.assertEqual(len(final_entries), 4)
+            old_access = read("/api/access")
+            with page.expect_response("**/api/logout") as logout:
+                page.get_by_role("button", name="退出登录").click()
+            self.assertEqual(logout.value.status, 204)
+            page.wait_for_url(BASE + "/")
+            self.assertEqual(context.request.get(BASE + "/api/access").status, 403)
             page.goto(BASE + "/?action=login")
             login = page.get_by_role("dialog", name="登录个人工作台")
             login.get_by_label("邮箱或用户名").fill(email)
             login.get_by_label("密码", exact=True).fill(PASSWORD)
             login.get_by_role("button", name=SIGN_IN).click()
             expect(page.get_by_role("heading", name="持仓总览", exact=True)).to_be_visible()
-            expect(page.get_by_text(SYMBOL, exact=True)).to_be_visible()
-            assert_protected_state()
-            print(profile, "unsynced edits, synced deletion rejection, reload and relogin PASS", flush=True)
+            new_access = read("/api/access")
+            self.assertNotEqual(new_access["workspace_session"], old_access["workspace_session"])
+            self.assertEqual(new_access["trade_retry_scope"], old_access["trade_retry_scope"])
+            assert_yields()
+            self.assertEqual(read("/api/transactions"), final_entries)
+            self.assertEqual(holding("sh600036")["shares"], 200)
+            page.goto(BASE + "/transactions")
+            expect(protected).to_have_count(4)
+            print(profile, "A-01–A-04: API and UI agree after refresh and re-login", flush=True)
 
     def test_desktop_and_mobile(self):
         with sync_playwright() as playwright:
