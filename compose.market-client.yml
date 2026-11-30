@@ -1,0 +1,10 @@
+services:
+  backend:
+    environment:
+      MARKET_SERVICE_URL: http://market:8100
+    networks: [default, market-api]
+
+networks:
+  market-api:
+    external: true
+    name: "${MARKET_API_NETWORK:-tzagent-market-api}"

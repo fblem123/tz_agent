@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from features.strategy import repository
 from features.strategy.ranking import rank_stocks
-from integrations.market.stocks import fetch_stocks, get_eastmoney_stocks
+from integrations.market.client import fetch_stocks, get_eastmoney_stocks
 
 _POOL_PATH = os.path.join(os.path.dirname(__file__), "stock_pool.json")
 try:

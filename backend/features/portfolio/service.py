@@ -17,8 +17,7 @@ from features.portfolio.stock_valuation import calculate_day, decimal_value, tra
 from features.portfolio.valuation import CHINA_TIME, QUOTE_MAX_AGE, quote_timestamp, summarize_valuations
 from features.portfolio.valuation_service import load_valuations
 from features.transactions.ledger import realized_by_holding
-from integrations.market.funds import fetch_funds
-from integrations.market.stocks import fetch_stocks
+from integrations.market.client import fetch_funds, fetch_stocks
 from shared.assets.codes import normalize_asset_code
 from shared.assets.persistence import lock_asset, require_code, write_assets
 from shared.assets.types import AssetType

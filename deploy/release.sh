@@ -87,7 +87,13 @@ auth_env="$release_root/workspace-session.env"
 python3 "$scratch/deploy/workspace_auth.py" "$auth_env" "$asset_volume/tzagent-workspace-auth.caddy"
 reserved_users=$(awk 'NF && $1 !~ /^#/ {print $1}' /etc/tzagent/caddy-users | paste -sd, -)
 
-docker run -d --name "$api" --restart unless-stopped --network "$network" --cpus 0.45 --memory 384m \
+api_networks=(--network "$network")
+if [[ -n ${TZAGENT_MARKET_NETWORK:-} ]]; then
+  docker network inspect "$TZAGENT_MARKET_NETWORK" >/dev/null
+  api_networks+=(--network "$TZAGENT_MARKET_NETWORK")
+fi
+
+docker run -d --name "$api" --restart unless-stopped "${api_networks[@]}" --cpus 0.45 --memory 384m \
   --health-cmd 'curl -fsS http://127.0.0.1:8000/ready' --health-interval 30s --health-timeout 4s --health-retries 3 \
   --env-file "$backend_env" --env-file "$auth_env" -e "WORKSPACE_ISOLATION=${WORKSPACE_ISOLATION:-false}" \
   -e "WORKSPACE_RESERVED_USERS=$reserved_users" \
@@ -107,6 +113,14 @@ for attempt in {1..30}; do
   sleep 1
 done
 curl -fsS --max-time 5 "$api_url/ready" >"$scratch/ready.json"
+docker exec -i "$api" python - <<'PYMARKET'
+import os
+from urllib.request import urlopen
+
+if url := os.getenv("MARKET_SERVICE_URL"):
+    with urlopen(url.rstrip("/") + "/ready", timeout=5) as response:
+        assert response.status == 200
+PYMARKET
 curl -fsS --max-time 5 "$api_url/openapi.json" >"$scratch/openapi.json"
 curl -fsS --max-time 5 "$web_url/portfolio-assistant" >"$scratch/new.html"
 curl -fsS --max-time 5 "$web_url/" >"$scratch/new-cover.html"

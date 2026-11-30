@@ -1,0 +1,61 @@
+name: tzagent-market
+services:
+  market:
+    build:
+      context: ./backend
+      dockerfile: market_service/Dockerfile
+    environment:
+      MARKET_DATABASE_URL: postgresql+psycopg://market:${MARKET_DB_PASSWORD:?Set MARKET_DB_PASSWORD}@market-db/market
+      MARKET_REDIS_URL: redis://market-redis:6379/0
+      MARKET_POLL_SECONDS: "${MARKET_POLL_SECONDS:-30}"
+      MARKET_STOCK_CODES: "${MARKET_STOCK_CODES:-}"
+      MARKET_FUND_CODES: "${MARKET_FUND_CODES:-}"
+    networks: [market-data, market-api]
+    depends_on:
+      market-db:
+        condition: service_healthy
+      market-redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8100/ready', timeout=2).close()"]
+      interval: 15s
+      timeout: 4s
+      retries: 3
+    restart: unless-stopped
+
+  market-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: market
+      POSTGRES_DB: market
+      POSTGRES_PASSWORD: "${MARKET_DB_PASSWORD:?Set MARKET_DB_PASSWORD}"
+    volumes:
+      - market_data:/var/lib/postgresql/data
+    networks: [market-data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "market", "-d", "market"]
+      interval: 5s
+      timeout: 3s
+      retries: 8
+    restart: unless-stopped
+
+  market-redis:
+    image: redis:7-alpine
+    networks: [market-data]
+    tmpfs: [/data]
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 8
+    restart: unless-stopped
+
+networks:
+  market-data:
+    internal: true
+  market-api:
+    name: "${MARKET_API_NETWORK:-tzagent-market-api}"
+
+volumes:
+  market_data:

@@ -8,8 +8,7 @@ from pathlib import Path
 from database import workspace_id
 from features.portfolio.repository import snapshot
 from features.assistant.schemas import QueryIntent
-from integrations.market.funds import fetch_funds
-from integrations.market.stocks import fetch_stocks
+from integrations.market.client import fetch_funds, fetch_stocks
 from features.portfolio.valuation import QUOTE_MAX_AGE
 from features.portfolio.valuation_service import load_valuations
 

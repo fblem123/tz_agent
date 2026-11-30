@@ -1,7 +1,6 @@
 from fastapi import APIRouter, HTTPException
 
-from integrations.market.funds import fetch_fund
-from integrations.market.stocks import fetch_market_indices, fetch_stock
+from integrations.market.client import fetch_fund, fetch_market_indices, fetch_stock
 from shared.assets.codes import normalize_fund_code, normalize_stock_code
 
 router = APIRouter(prefix="/api/market", tags=["market"])

@@ -2,8 +2,7 @@
 import asyncio
 from typing import Dict, List, Optional
 
-from integrations.market.funds import fetch_fund, fetch_fund_flow, fetch_fund_history
-from integrations.market.stocks import fetch_stock, get_stock_kline
+from integrations.market.client import fetch_fund, fetch_fund_flow, fetch_fund_history, fetch_stock, get_stock_kline
 from shared.assets.codes import normalize_fund_code, normalize_stock_code
 
 

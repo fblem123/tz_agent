@@ -6,8 +6,7 @@ from sqlalchemy.orm import Session
 from features.watchlist import repository
 from features.watchlist.schemas import WatchCreate
 from features.market.analysis import analyze_fund, analyze_stock
-from integrations.market.funds import fetch_funds, search_fund
-from integrations.market.stocks import fetch_stocks, search_stock
+from integrations.market.client import fetch_funds, search_fund, fetch_stocks, search_stock
 from shared.assets.codes import normalize_asset_code, normalize_fund_code, normalize_stock_code
 from shared.assets.persistence import lock_asset, require_code, write_assets
 from shared.assets.types import AssetType
