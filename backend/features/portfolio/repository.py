@@ -45,8 +45,9 @@ def flush(db):
 
 
 def remove(db, row):
-    invalidate_yield_evidence(db, row)
+    invalidated = invalidate_yield_evidence(db, row)
     db.delete(row)
+    return invalidated
 
 
 def invalidate_yield_evidence(db, holding):

@@ -1,7 +1,9 @@
 """Stock day P&L with dated opening evidence and synchronized executions."""
 import hashlib
 import json
-from decimal import ROUND_HALF_UP, Decimal, InvalidOperation, localcontext
+from decimal import Decimal, InvalidOperation, localcontext
+
+from shared.settlement import round_money, settled_cash
 
 
 def decimal_value(value):
@@ -40,18 +42,18 @@ def _calculate(opening, current_shares, price, previous_close, trades, include_c
             amount = decimal_value(trade.amount)
             if not include_cash_dividends or amount is None or amount < fee:
                 return None
-            cash += amount - fee
+            cash += settled_cash(amount, fee, purchase=False)
         elif trade.action in ("buy", "sell"):
             shares = decimal_value(trade.shares)
             unit_price = decimal_value(trade.price)
             if not shares or not unit_price:
                 return None
             gross = shares * unit_price
-            if trade.action == "buy":
-                cash -= gross + fee
+            purchase = trade.action == "buy"
+            cash += settled_cash(gross, fee, purchase=purchase)
+            if purchase:
                 balance += shares
             else:
-                cash += gross - fee
                 balance -= shares
                 if balance < 0:
                     return None
@@ -59,7 +61,7 @@ def _calculate(opening, current_shares, price, previous_close, trades, include_c
             return None
     if balance != closing:
         return None
-    return float((closing * latest + cash - opening * previous).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+    return float(round_money(closing * latest + cash - opening * previous))
 
 
 def stock_day_profit(holding, code, quote, day, timestamp, evidence, trades):

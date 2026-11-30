@@ -8,6 +8,7 @@ from math import isfinite
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from shared.assets.types import AssetType
+from shared.errors import ApplicationError
 
 
 class TradeAction(str, Enum):
@@ -81,3 +82,17 @@ class TransactionDeletionBatch(BaseModel):
 class TransactionReversal(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     reason: str = Field(min_length=1, max_length=500)
+
+
+def require_unsynced(synced: bool) -> None:
+    if synced:
+        raise ApplicationError(
+            409,
+            "已同步流水不可直接编辑或删除，避免流水与持仓不一致。",
+            code="SYNCED_TRANSACTION_IMMUTABLE",
+        )
+
+
+def require_sync_date(trade_date: date, market_date: date) -> None:
+    if trade_date != market_date:
+        raise ApplicationError(409, "卖出同步仅支持北京时间当日交易。历史持仓无法核验，可仅记录流水。")

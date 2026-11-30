@@ -64,22 +64,26 @@ export function createUuid(): string {
 
 export const createTransactionRequestId = createUuid
 
+function idempotencyConfig(requestId: string) {
+  return { headers: { 'Idempotency-Key': requestId } }
+}
+
 // 交易流水
 export const txApi = {
   list: (params: TransactionFilters) => api.get<Transaction[]>('/transactions', { params }),
   create: (data: TransactionInput, requestId: string) =>
-    api.post<Transaction>('/transactions', data, { headers: { 'Idempotency-Key': requestId } }),
+    api.post<Transaction>('/transactions', data, idempotencyConfig(requestId)),
   edit: (id: number, data: TransactionInput, requestId: string) =>
-    api.put<Transaction>(`/transactions/${id}`, data, { headers: { 'Idempotency-Key': requestId } }),
+    api.put<Transaction>(`/transactions/${id}`, data, idempotencyConfig(requestId)),
   import: (transactions: unknown[], requestId: string) =>
     api.post<{ transactions: Transaction[] }>('/transactions/import', { transactions },
-      { headers: { 'Idempotency-Key': requestId } }),
+      idempotencyConfig(requestId)),
   remove: (id: number) => api.delete<{ ok: boolean }>(`/transactions/${id}`),
   reverse: (id: number, reason: string, requestId: string) =>
-    api.post<TransactionReversal>(`/transactions/${id}/reversal`, { reason }, { headers: { 'Idempotency-Key': requestId } }),
+    api.post<TransactionReversal>(`/transactions/${id}/reversal`, { reason }, idempotencyConfig(requestId)),
   reversalAudit: (id: number) => api.get<TransactionReversalAudit>(`/transactions/${id}/reversal`),
   sync: (id: number, requestId: string) =>
-    api.post<{ ok: boolean }>(`/transactions/${id}/sync`, undefined, { headers: { 'Idempotency-Key': requestId } }),
+    api.post<{ ok: boolean }>(`/transactions/${id}/sync`, undefined, idempotencyConfig(requestId)),
 }
 
 // 选股策略与自定义预设
@@ -104,22 +108,31 @@ export const watchApi = {
   search: (keyword: string, type: AssetType) => api.get<AssetSearchResult[]>('/watchlist/search', { params: { keyword, type } }),
 }
 
-export function apiErrorMessage(error: unknown, fallback?: string): string {
-  if (axios.isAxiosError<{ detail?: unknown }>(error)) {
-    const detail = error.response?.data?.detail
-    if (typeof detail === 'string' && detail) return detail
-    if (Array.isArray(detail)) {
-      const issue: { loc?: unknown; msg?: unknown } | undefined = detail[0]
-      if (typeof issue?.msg === 'string') {
-        const location = Array.isArray(issue.loc) ? issue.loc : []
-        const row = location[1] === 'transactions' && typeof location[2] === 'number' ? location[2] + 1 : null
-        const field = location.at(-1)
-        const description = field === 'action' ? '交易方向仅支持买入、卖出和现金分红。' : issue.msg.replace(/^Value error, /, '')
-        return row ? `第 ${row} 笔交易：${description}` : description
-      }
+function responseFailure(error: unknown) {
+  if (!axios.isAxiosError<{ detail?: unknown; code?: string }>(error) || !error.response) return
+  const { status, data } = error.response
+  const detail = data?.detail
+  if (typeof detail === 'string' && detail) return { status, code: data.code, detail }
+  if (Array.isArray(detail)) {
+    const issue: { loc?: unknown; msg?: unknown } | undefined = detail[0]
+    if (typeof issue?.msg === 'string') {
+      const location = Array.isArray(issue.loc) ? issue.loc : []
+      const row = location[1] === 'transactions' && typeof location[2] === 'number' ? location[2] + 1 : null
+      const field = location.at(-1)
+      const description = field === 'action' ? '交易方向仅支持买入、卖出和现金分红。' : issue.msg.replace(/^Value error, /, '')
+      return { status, code: data.code, detail: row ? `第 ${row} 笔交易：${description}` : description }
     }
   }
-  return fallback ?? (error instanceof Error ? error.message : '请求失败')
+  return { status, code: data?.code, detail: undefined }
+}
+
+export function transactionRejection(error: unknown) {
+  const failure = responseFailure(error)
+  return failure && [404, 409, 422].includes(failure.status) ? failure : undefined
+}
+
+export function apiErrorMessage(error: unknown, fallback?: string): string {
+  return responseFailure(error)?.detail ?? fallback ?? (error instanceof Error ? error.message : '请求失败')
 }
 
 const documentsPath = '/assistant/documents'

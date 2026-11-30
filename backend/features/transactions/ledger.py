@@ -1,4 +1,5 @@
 """Persist the transaction application order and the evidence used for replay."""
+from dataclasses import asdict, fields
 from datetime import date
 from decimal import Decimal
 from uuid import uuid4
@@ -6,25 +7,36 @@ from uuid import uuid4
 from sqlalchemy import func, select, tuple_
 
 from database import read_rows
+from features.transactions.calculation import Position
 from models import Holding, TradeLedgerEvent, Transaction
 
-HOLDING_FIELDS = ("name", "holding_amount", "yield_rate", "shares", "cost_price", "buy_date")
+POSITION_FIELDS = tuple(field.name for field in fields(Position))
+
+
+def read_position(holding: Holding | None) -> Position | None:
+    if holding is None:
+        return None
+    return Position(**{field: getattr(holding, field) for field in POSITION_FIELDS})
+
+
+def write_position(holding: Holding, position: Position) -> None:
+    for field in POSITION_FIELDS:
+        setattr(holding, field, getattr(position, field))
 
 
 def snapshot(holding):
-    if holding is None:
+    position = read_position(holding)
+    if position is None:
         return None
-    values = {field: getattr(holding, field) for field in HOLDING_FIELDS}
-    values["buy_date"] = holding.buy_date.isoformat() if holding.buy_date else None
-    return {"id": holding.id, **values}
+    return {"id": holding.id, **asdict(position),
+            "buy_date": position.buy_date.isoformat() if position.buy_date else None}
 
 
-def restore(holding, values):
-    for field in HOLDING_FIELDS:
-        value = values[field]
-        if field == "buy_date" and value is not None:
-            value = date.fromisoformat(value)
-        setattr(holding, field, value)
+def position_from_snapshot(values) -> Position | None:
+    if values is None:
+        return None
+    return Position(**{field: values[field] for field in POSITION_FIELDS if field != "buy_date"},
+                    buy_date=date.fromisoformat(values["buy_date"]) if values["buy_date"] else None)
 
 
 def latest(db, asset_type, code):

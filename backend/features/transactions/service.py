@@ -1,7 +1,7 @@
 import hashlib
 import json
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP, localcontext
+from decimal import Decimal
 
 from shared.errors import ApplicationError
 from pydantic import ValidationError
@@ -12,47 +12,18 @@ from database import workspace_id
 from models import Holding, TradeLedgerEvent, Transaction
 from features.portfolio import repository as portfolio_repository
 from features.transactions import ledger, repository
+from features.transactions.calculation import (
+    apply_trade, remaining_after_sell, replay_conflict, replay_trades, sell_quantity,
+)
 from shared.assets.codes import normalize_asset_code
 from shared.assets.persistence import is_asset_conflict, lock_asset, require_code
-from features.transactions.rules import TradeAction, TransactionCreate
+from features.transactions.rules import TradeAction, TransactionCreate, require_sync_date, require_unsynced
 
-SHARE_UNIT = Decimal("0.0001")
-MONEY_UNIT = Decimal("0.01")
 MARKET_TIMEZONE = timezone(timedelta(hours=8))
 
 
 def _market_today():
     return datetime.now(MARKET_TIMEZONE).date()
-
-
-def _rounded(value, unit, rounding=ROUND_HALF_UP):
-    with localcontext() as context:
-        context.prec = max(28, value.adjusted() + 8)
-        return value.quantize(unit, rounding=rounding)
-
-
-def _number(value):
-    return Decimal(str(value if value is not None else 0))
-
-
-def _sell_quantity(body: TransactionCreate):
-    if body.type == "fund":
-        quantity, unit = _number(body.amount), MONEY_UNIT
-    else:
-        quantity, unit = _number(body.shares), SHARE_UNIT
-
-    label = "卖出金额" if body.type == "fund" else "卖出股数"
-    if quantity <= 0:
-        raise ApplicationError(422, f"{label}必须大于 0。")
-    if quantity != _rounded(quantity, unit):
-        raise ApplicationError(422, f"{label}最多保留 {abs(unit.as_tuple().exponent)} 位小数。")
-    try:
-        finite = Decimal(str(float(quantity))).is_finite()
-    except OverflowError:
-        finite = False
-    if not finite:
-        raise ApplicationError(422, f"{label}超出可记录范围。")
-    return quantity
 
 
 def _lock_holding(body: TransactionCreate, db: Session, *, code=None):
@@ -72,24 +43,6 @@ def _lock_holding(body: TransactionCreate, db: Session, *, code=None):
     if len(rows) > 1:
         raise ApplicationError(409, "该标的存在多条等价持仓，请核对合并后再同步。")
     return rows[0] if rows else None
-
-
-def _display(quantity):
-    rendered = format(quantity, "f")
-    return rendered.rstrip("0").rstrip(".") if "." in rendered else rendered
-
-
-def _remaining_after_sell(body, holding, quantity):
-    unit = MONEY_UNIT if body.type == "fund" else SHARE_UNIT
-    label = " 元" if body.type == "fund" else " 股"
-    raw = None if not holding else holding.holding_amount if body.type == "fund" else holding.shares
-    available = _number(raw)
-    if not available.is_finite() or available < 0:
-        raise ApplicationError(409, "该标的持仓数量异常，请核对后再卖出。")
-    if quantity > available:
-        available = _rounded(available, unit, ROUND_DOWN)
-        raise ApplicationError(409, f"当前可卖 {_display(available)}{label}，申请卖出 {_display(quantity)}{label}。")
-    return float(available - quantity)
 
 
 # The current workspace's schema already scopes idempotency records.
@@ -120,7 +73,7 @@ def _check_or_sync_trade(db, body):
     if body.sync_portfolio:
         return _sync_to_portfolio(body, db)
     if body.action == TradeAction.SELL and body.date == _market_today():
-        _remaining_after_sell(body, _lock_holding(body, db), _sell_quantity(body))
+        remaining_after_sell(body, ledger.read_position(_lock_holding(body, db)), sell_quantity(body))
 
 
 def _write_new_trade(db, body):
@@ -137,21 +90,12 @@ def create_transaction(db: Session, body: TransactionCreate, request_id):
                     lambda: _write_new_trade(db, body))
 
 
-def _require_unsynced(row):
-    if row.sync_portfolio:
-        raise ApplicationError(
-            409,
-            "已同步流水不可直接编辑或删除，避免流水与持仓不一致。",
-            code="SYNCED_TRANSACTION_IMMUTABLE",
-        )
-
-
 def edit_transaction(db: Session, tid: int, body: TransactionCreate, request_id):
     body = _normalize(body)
 
     def apply():
         row = repository.lock_transaction(db, tid)
-        _require_unsynced(row)
+        require_unsynced(row.sync_portfolio)
         application = _check_or_sync_trade(db, body)
         for field, value in _transaction_fields(body).items():
             setattr(row, field, value)
@@ -194,7 +138,7 @@ def delete_transactions(db: Session, ids: list[int]):
     with repository.write_transaction(db):
         rows = [repository.lock_transaction(db, tid) for tid in sorted(set(ids))]
         for row in rows:
-            _require_unsynced(row)
+            require_unsynced(row.sync_portfolio)
         for row in rows:
             repository.remove(db, row)
     return {"deleted": len(rows)}
@@ -212,7 +156,7 @@ def sync_transaction(db: Session, tid: int, request_id):
         application = _sync_to_portfolio(body, db)
         transaction.code = body.code
         if body.type == "stock" and body.action == TradeAction.SELL:
-            transaction.shares = float(_sell_quantity(body))
+            transaction.shares = float(sell_quantity(body))
         transaction.sync_portfolio = 1
         ledger.record_application(db, transaction, *application)
         return {"ok": True}
@@ -221,14 +165,17 @@ def sync_transaction(db: Session, tid: int, request_id):
 
 
 def _sync_to_portfolio(body: TransactionCreate, db: Session):
-    if body.action == TradeAction.SELL and body.date != _market_today():
-        raise ApplicationError(409, "卖出同步仅支持北京时间当日交易。历史持仓无法核验，可仅记录流水。")
+    if body.action == TradeAction.SELL:
+        require_sync_date(body.date, _market_today())
     holding = _lock_holding(body, db)
     before = ledger.snapshot(holding)
-    result, realized = _apply_trade(body, holding)
+    position, realized = apply_trade(body, ledger.read_position(holding))
     if holding is None:
         try:
-            portfolio_repository.insert_candidate(db, result)
+            candidate = Holding(type=body.type, code=body.code)
+            ledger.write_position(candidate, position)
+            portfolio_repository.insert_candidate(db, candidate)
+            holding = candidate
         except IntegrityError as error:
             if not is_asset_conflict(error, "holdings"):
                 raise
@@ -236,87 +183,15 @@ def _sync_to_portfolio(body: TransactionCreate, db: Session):
             if holding is None:
                 raise
             before = ledger.snapshot(holding)
-            result, realized = _apply_trade(body, holding)
-    return before, ledger.snapshot(result), realized
-
-
-def _apply_trade(body, holding):
-    if body.action == TradeAction.SELL:
-        quantity = _sell_quantity(body)
-        remaining = _remaining_after_sell(body, holding, quantity)
-        fee = _number(body.fee)
-        if body.type == "fund":
-            rate = Decimal(1) + _number(holding.yield_rate) / 100
-            cost = quantity / rate if rate > Decimal("0.0001") else quantity
-            realized = _rounded(quantity - fee - cost, MONEY_UNIT)
-            holding.holding_amount = remaining
-            if remaining == 0:
-                holding.yield_rate = 0.0
-        else:
-            realized = _rounded(quantity * (_number(body.price) - _number(holding.cost_price)) - fee, MONEY_UNIT)
-            holding.shares = remaining
-        holding.code = body.code
-        return holding, realized
-
-    if holding is None:
-        if body.action == TradeAction.DIVIDEND:
-            raise ApplicationError(409, "该标的没有持仓，无法同步分红。")
-        holding = Holding(type=body.type, code=body.code)
+            position, realized = apply_trade(body, ledger.read_position(holding))
     holding.code = body.code
-    fee = float(body.fee or 0.0)
-    amt = float(body.amount or 0.0)
-
-    if body.type == "fund":
-        if body.action == TradeAction.BUY:
-            old_amt = float(holding.holding_amount or 0.0)
-            old_rate = float(holding.yield_rate or 0.0)
-            denom = 1.0 + old_rate / 100.0
-            old_cost = old_amt / denom if denom > 1e-4 else old_amt
-            net_add = max(0.0, amt - fee)
-            new_amt = round(old_amt + net_add, 2)
-            new_cost = old_cost + amt
-            holding.holding_amount = new_amt
-            holding.yield_rate = round((new_amt - new_cost) / new_cost * 100.0, 2) if new_cost > 0 else 0.0
-            if body.name:
-                holding.name = body.name
-        elif body.action == TradeAction.DIVIDEND and holding:
-            # 现金分红摊薄持仓成本，提高持有收益率展示准确性
-            old_amt = float(holding.holding_amount or 0.0)
-            old_rate = float(holding.yield_rate or 0.0)
-            denom = 1.0 + old_rate / 100.0
-            old_cost = old_amt / denom if denom > 1e-4 else old_amt
-            new_cost = max(0.01, old_cost - max(0.0, amt - fee))
-            holding.yield_rate = round((old_amt - new_cost) / new_cost * 100.0, 2) if old_amt > 0 else 0.0
-
-    elif body.type == "stock":
-        price = float(body.price or 0.0)
-        shares = float(body.shares or 0.0)
-        if body.action == TradeAction.BUY:
-            if not Decimal(str(shares)).is_finite() or round(shares, 4) <= 0:
-                raise ApplicationError(422, "买入股数必须大于 0。")
-            old_shares = float(holding.shares or 0.0)
-            old_cost = float(holding.cost_price or 0.0)
-            new_shares = old_shares + shares
-            total_spend = shares * price + fee if price > 0 else amt + fee
-            new_cost = (old_shares * old_cost + total_spend) / new_shares if new_shares > 0 else price
-            holding.shares = round(new_shares, 4)
-            holding.cost_price = round(new_cost, 4)
-            if old_shares <= 0 or not holding.buy_date:
-                holding.buy_date = body.date
-            if body.name:
-                holding.name = body.name
-        elif body.action == TradeAction.DIVIDEND and holding:
-            cur_shares = float(holding.shares or 0.0)
-            if cur_shares > 0:
-                per_share_div = max(0.0, amt - fee) / cur_shares
-                holding.cost_price = round(max(0.0, float(holding.cost_price or 0.0) - per_share_div), 4)
-
-    return holding, Decimal(0)
+    ledger.write_position(holding, position)
+    return before, ledger.snapshot(holding), realized
 
 
 def reverse_transaction(db, tid, reason, request_id):
     def apply():
-        target = db.get(Transaction, tid)
+        target = repository.get_transaction(db, tid)
         if target is None:
             raise ApplicationError(404, "记录不存在")
         if not target.sync_portfolio:
@@ -335,35 +210,31 @@ def reverse_transaction(db, tid, reason, request_id):
 
         opening = repository.segment_baseline(db, latest.segment)
         baseline = opening.before
-        projected = Holding(type=target.type, code=code) if baseline is not None else None
-        if projected is not None:
-            ledger.restore(projected, baseline)
-        realized = Decimal(opening.audit["opening_realized_profit"])
-        replay = []
-        for event, trade in events:
-            if event.transaction_id == tid:
-                continue
-            try:
-                body = _normalize(TransactionCreate.model_validate(trade, from_attributes=True))
-                projected, profit = _apply_trade(body, projected)
-            except (ApplicationError, ValidationError) as error:
-                detail = error.detail if isinstance(error, ApplicationError) else "流水字段不合法。"
-                raise ApplicationError(409, f"撤销后流水 #{trade.id}（{trade.date}）无法重放：{detail}",
-                                       code="TRADE_REPLAY_CONFLICT") from error
-            realized += profit
-            replay.append({"transaction_id": trade.id, "realized_profit": str(profit)})
+        def entries():
+            for event, trade in events:
+                if event.transaction_id == tid:
+                    continue
+                try:
+                    body = _normalize(TransactionCreate.model_validate(trade, from_attributes=True))
+                except (ApplicationError, ValidationError) as error:
+                    detail = error.detail if isinstance(error, ApplicationError) else "流水字段不合法。"
+                    raise replay_conflict(trade.id, trade.date, detail) from error
+                yield trade.id, body
 
-        invalidated = portfolio_repository.invalidate_yield_evidence(db, holding)
+        projected, realized, replay = replay_trades(
+            ledger.position_from_snapshot(baseline), Decimal(opening.audit["opening_realized_profit"]), entries(),
+        )
+
         if projected is None:
-            if holding is not None:
-                db.delete(holding)
+            invalidated = portfolio_repository.remove(db, holding) if holding is not None else []
             after = None
         else:
+            invalidated = portfolio_repository.invalidate_yield_evidence(db, holding)
             if holding is None:
                 holding = portfolio_repository.add(db, {"type": target.type, "code": code})
             holding.code = code
-            ledger.restore(holding, ledger.snapshot(projected))
-            db.flush()
+            ledger.write_position(holding, projected)
+            portfolio_repository.flush(db)
             after = ledger.snapshot(holding)
         reversal = TradeLedgerEvent(
             transaction_id=tid, operation="reverse", type=target.type, code=code,

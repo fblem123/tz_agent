@@ -2,9 +2,10 @@
 import math
 from collections import Counter
 from datetime import datetime
-from decimal import ROUND_HALF_UP, Decimal, localcontext
+from decimal import Decimal, localcontext
 
 from features.portfolio.schemas import FundPeriodInput
+from shared.settlement import round_money, settled_cash
 
 
 def nav_date(value):
@@ -57,8 +58,5 @@ def daily_profit(evidence, quote, actions=()):
         else:
             profit = data.closing_shares * current - data.opening_shares * previous
             for flow in data.flows:
-                if flow.action == "subscription":
-                    profit -= flow.amount + flow.fee
-                else:
-                    profit += flow.amount - flow.fee
-        return float(profit.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+                profit += settled_cash(flow.amount, flow.fee, purchase=flow.action == "subscription")
+        return float(round_money(profit))

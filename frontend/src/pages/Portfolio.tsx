@@ -1,12 +1,9 @@
-import type { TableColumnsType } from 'antd'
 import type { Dayjs } from 'dayjs'
 import type { EChartsOption } from 'echarts'
-import type { Holding, HoldingInput, Portfolio as PortfolioData } from '../api/types'
-import { useState, useEffect, useMemo, useRef } from 'react'
+import type { Holding, HoldingInput } from '../api/types'
+import { useState, useMemo } from 'react'
 import {
-  Table,
   Grid,
-  Checkbox,
   Button,
   Modal,
   Form,
@@ -14,22 +11,17 @@ import {
   InputNumber,
   Select,
   Space,
-  Popconfirm,
   message,
   Upload,
   DatePicker,
   Segmented,
-  Tooltip,
 } from 'antd'
 import dayjs from 'dayjs'
 import ReactECharts from 'echarts-for-react'
 import {
   PlusOutlined,
-  DeleteOutlined,
-  EditOutlined,
   DownloadOutlined,
   UploadOutlined,
-  LineChartOutlined,
   EyeOutlined,
   EyeInvisibleOutlined,
   ThunderboltOutlined,
@@ -37,72 +29,30 @@ import {
 } from '@ant-design/icons'
 import { apiErrorMessage, portfolioApi } from '../api/client'
 import { useWorkspace } from '../context/WorkspaceContext'
-import { ChangePill, SignedMoney, MoneyText, AssetIdentity } from '../components/Formatters'
+import { ChangePill, SignedMoney, MoneyText } from '../components/Formatters'
 import AssetAutoComplete from '../components/AssetAutoComplete'
 import FundPeriodDialog from '../components/FundPeriodDialog'
+import FundCards from '../components/portfolio/FundCards'
+import HoldingsTable from '../components/portfolio/HoldingsTable'
+import StockDayDialog from '../components/portfolio/StockDayDialog'
+import { usePortfolioData } from '../components/portfolio/usePortfolioData'
 
 const { Option } = Select
 
 const PALETTE = ['#2563eb', '#0ea5e9', '#8b5cf6', '#f59e0b', '#10b981', '#ec4899', '#64748b']
 
 export default function Portfolio() {
-  const { quoteRefreshTick, openAnalysis, isDark, privacyMode, togglePrivacy } = useWorkspace()
-  const [data, setData] = useState<PortfolioData>({ holdings: [], summary: {} })
-  const [loading, setLoading] = useState(false)
+  const { openAnalysis, isDark, privacyMode, togglePrivacy } = useWorkspace()
+  const { data, loading, load } = usePortfolioData()
   const [seeding, setSeeding] = useState(false)
   const [tabFilter, setTabFilter] = useState('all')
   const [modalOpen, setModalOpen] = useState(false)
   const [stockDay, setStockDay] = useState<Holding | null>(null)
-  const [stockDaySaving, setStockDaySaving] = useState(false)
-  const [stockForm] = Form.useForm<{ opening_shares: number; confirmed: boolean; include_cash_dividends: boolean }>()
   const [fundPeriod, setFundPeriod] = useState<{ holding: Holding; open: boolean }>()
   const closeFundPeriod = () => setFundPeriod((current) => current && { ...current, open: false })
   const openFundPeriod = (holding: Holding) => setFundPeriod({ holding, open: true })
   const [editItem, setEditItem] = useState<Holding | null>(null)
   const [form] = Form.useForm<Omit<HoldingInput, 'buy_date'> & { buy_date?: Dayjs }>()
-
-  const pending = useRef(false)
-  const latestRequest = useRef(0)
-  const load = async (silent = false) => {
-    if (silent && pending.current) return
-    pending.current = true
-    const request = ++latestRequest.current
-    if (!silent) setLoading(true)
-    try {
-      const res = await portfolioApi.list()
-      if (request === latestRequest.current) setData(res.data)
-    } catch (e) {
-      message.error('获取持仓失败: ' + (apiErrorMessage(e)))
-    } finally {
-      if (request === latestRequest.current) {
-        pending.current = false
-        setLoading(false)
-      }
-    }
-  }
-
-  useEffect(() => {
-    load(latestRequest.current > 0)
-  }, [quoteRefreshTick])
-
-  async function saveStockDay() {
-    if (stockDaySaving || !stockDay?.stock_day_date) return
-    const data = await stockForm.validateFields().catch(() => null)
-    if (!data?.confirmed) return
-    setStockDaySaving(true)
-    try {
-      await portfolioApi.saveStockDay(stockDay.id, {
-        trade_date: stockDay.stock_day_date, opening_shares: data.opening_shares, confirmed: true,
-        include_cash_dividends: Boolean(data.include_cash_dividends),
-      })
-      setStockDay(null)
-      void load()
-    } catch (error) {
-      message.error(apiErrorMessage(error, '保存股票收益依据失败。'))
-    } finally {
-      setStockDaySaving(false)
-    }
-  }
 
   const openAdd = () => {
     setEditItem(null)
@@ -333,171 +283,13 @@ export default function Portfolio() {
     }
   }, [holdings, isDark, privacyMode])
 
-  const renderHoldingActions = (holding: Holding, card: boolean) => (
-    <Space size={4} wrap onClick={(event) => event.stopPropagation()}>
-      <Tooltip title="K线 / 净值诊断">
-        <Button type="text" size="small" aria-label="净值诊断" icon={<LineChartOutlined />}
-          onClick={() => openAnalysis({ type: holding.type, code: holding.code, name: holding.name || holding.market?.name })} />
-      </Tooltip>
-      <Tooltip title="编辑持仓">
-        <Button type="text" size="small" aria-label="编辑持仓" icon={<EditOutlined />} onClick={() => openEdit(holding)} />
-      </Tooltip>
-      {!card && holding.type === 'fund' && holding.quote_status === 'available'
-        && holding.fund_nav_date && holding.fund_previous_nav_date && (
-          <Button type="link" size="small" onClick={() => openFundPeriod(holding)}>收益依据</Button>
-      )}
-      <Popconfirm title="确认删除该条持仓？" onConfirm={() => handleDelete(holding.id)}>
-        <Button type="text" size="small" danger aria-label="删除持仓" icon={<DeleteOutlined />} />
-      </Popconfirm>
-    </Space>
-  )
-
-  const columns: TableColumnsType<Holding> = [
-    {
-      title: '证券 / 基金标的',
-      key: 'identity',
-      width: 210,
-      fixed: 'left',
-      render: (_, r) => (
-        <AssetIdentity
-          name={r.name || r.market?.name}
-          code={r.code}
-          type={r.type}
-          onClick={() => openAnalysis({ type: r.type, code: r.code, name: r.name || r.market?.name })}
-        />
-      ),
-    },
-    {
-      title: '持仓市值',
-      dataIndex: 'current_value',
-      align: 'right',
-      width: 135,
-      sorter: (a, b) => (a.current_value ?? -Infinity) - (b.current_value ?? -Infinity),
-      render: (v, r) => (
-        <div>
-          <div style={{ fontWeight: 600 }}>
-            {v == null ? '暂缺估值' : <MoneyText value={v} />}
-          </div>
-          <div className="num-mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-            {r.weight_pct == null ? '仓位 —' : `仓位 ${r.weight_pct.toFixed(1)}%`}
-          </div>
-        </div>
-      ),
-    },
-    {
-      title: '现价 / 估值',
-      key: 'price',
-      align: 'right',
-      width: 125,
-      render: (_, r) => {
-        if (r.type === 'fund') {
-          const nav = r.market?.est_nav || r.market?.nav
-          return (
-            <div>
-              <div className="num-mono" style={{ fontWeight: 600 }}>
-                {nav ? Number(nav).toFixed(4) : '--'}
-              </div>
-              <div className="num-mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                确认 {r.market?.nav ? Number(r.market.nav).toFixed(4) : '--'}
-              </div>
-            </div>
-          )
-        }
-        return (
-          <div>
-            <div className="num-mono" style={{ fontWeight: 600 }}>
-              {r.market?.price ? Number(r.market.price).toFixed(3) : '--'}
-            </div>
-            <div className="num-mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-              成本 {r.cost_price != null ? Number(r.cost_price).toFixed(3) : '--'}
-            </div>
-          </div>
-        )
-      },
-    },
-    {
-      title: '份额 / 股数',
-      key: 'shares',
-      align: 'right',
-      width: 110,
-      render: (_, r) =>
-        r.type === 'stock' ? (
-          <span className="num-mono">
-            {privacyMode ? '****' : `${r.shares?.toLocaleString('zh-CN') ?? '--'} 股`}
-          </span>
-        ) : (
-          <span className="text-muted" style={{ fontSize: 12 }}>
-            按金额计价
-          </span>
-        ),
-    },
-    {
-      title: '当日涨跌',
-      key: 'day_pct',
-      align: 'right',
-      width: 105,
-      sorter: (a, b) => {
-        const va = a.type === 'fund' ? a.market?.est_change_pct || 0 : a.market?.change_pct || 0
-        const vb = b.type === 'fund' ? b.market?.est_change_pct || 0 : b.market?.change_pct || 0
-        return va - vb
-      },
-      render: (_, r) => (
-        <ChangePill value={r.type === 'fund' ? r.market?.est_change_pct : r.market?.change_pct} />
-      ),
-    },
-    {
-      title: '当日 / 净值期盈亏',
-      dataIndex: 'day_profit',
-      align: 'right',
-      width: 125,
-      sorter: (a, b) => (a.day_profit || 0) - (b.day_profit || 0),
-      render: (v, row) => row.type === 'fund' ? (
-        <div>
-          {v == null ? <span className="text-muted">暂缺</span> : <SignedMoney value={v} strong />}
-          {row.fund_nav_date && <div className="text-muted">{row.fund_nav_date}</div>}
-        </div>
-      ) : v == null ? <span className="text-muted">暂缺</span> : <SignedMoney value={v} strong />,
-    },
-    {
-      title: '账本已实现收益',
-      dataIndex: 'realized_profit',
-      align: 'right',
-      width: 130,
-      render: (value) => value == null ? <span className="text-muted">未核算</span> : <SignedMoney value={value} />,
-    },
-    {
-      title: '持有总盈亏',
-      dataIndex: 'total_profit',
-      align: 'right',
-      width: 145,
-      sorter: (a, b) => (a.total_profit || 0) - (b.total_profit || 0),
-      render: (v, r) => (
-        <div>
-          <div>
-            <SignedMoney value={v} strong />
-          </div>
-          <div className={`num-mono ${(r.profit_rate || 0) >= 0 ? 'text-up' : 'text-down'}`} style={{ fontSize: 11.5 }}>
-            {r.profit_rate != null ? `${r.profit_rate >= 0 ? '+' : ''}${r.profit_rate.toFixed(2)}%` : '--'}
-          </div>
-        </div>
-      ),
-    },
-    {
-      title: '建仓日',
-      dataIndex: 'buy_date',
-      align: 'center',
-      width: 108,
-      render: (v) => <span className="num-mono text-muted">{v || '--'}</span>,
-    },
-    {
-      title: '操作',
-      key: 'actions',
-      align: 'right',
-      width: 130,
-      fixed: 'right',
-      render: (_, holding) => renderHoldingActions(holding, false),
-    },
-  ]
+  const holdingActions = {
+    onAnalyze: (holding: Holding) => openAnalysis({ type: holding.type, code: holding.code,
+      name: holding.name || holding.market?.name }),
+    onEdit: openEdit,
+    onFundPeriod: openFundPeriod,
+    onDelete: handleDelete,
+  }
 
   const watchType = Form.useWatch('type', form)
 
@@ -578,7 +370,7 @@ export default function Portfolio() {
           </div>
           {stocksWithDayQuote.length > 0 && (
             <div className="kpi-foot">
-              <Button size="small" onClick={() => { stockForm.resetFields(); setStockDay(stocksWithDayQuote[0]) }}>
+              <Button size="small" onClick={() => setStockDay(stocksWithDayQuote[0])}>
                 收益依据
               </Button>
             </div>
@@ -732,46 +524,9 @@ export default function Portfolio() {
             </Space>
           </div>
 
-          {fundCards.length > 0 && (
-            <div className="portfolio-fund-cards">
-              {fundCards.map((holding) => (
-                <article className="portfolio-fund-card" key={holding.id} data-testid={`fund-card-${holding.code}`}
-                  aria-labelledby={`fund-card-title-${holding.id}`}>
-                  <h3 id={`fund-card-title-${holding.id}`}>{holding.name || holding.market?.name || holding.code}</h3>
-                  <span className="code-chip">{holding.code}</span>
-                  <dl className="portfolio-fund-metrics">
-                    <div><dt>持仓金额</dt><dd><MoneyText value={holding.holding_amount} /></dd></div>
-                    <div><dt>净值期收益</dt><dd>{holding.day_profit == null ? '暂缺' : <SignedMoney value={holding.day_profit} />}</dd></div>
-                    <div><dt>累计盈亏</dt><dd><SignedMoney value={holding.total_profit} /></dd></div>
-                    <div><dt>净值日期</dt><dd>{holding.fund_nav_date ?? '暂缺'}</dd></div>
-                  </dl>
-                  <div className="portfolio-fund-actions">
-                    <Button onClick={() => openFundPeriod(holding)}>收益依据</Button>
-                    {renderHoldingActions(holding, true)}
-                  </div>
-                </article>
-              ))}
-            </div>
-          )}
-          {(tableHoldings.length > 0 || !fundCards.length) && (
-            <Table
-              rowKey="id"
-              dataSource={tableHoldings}
-              columns={columns}
-              loading={loading}
-              pagination={false}
-              scroll={{ x: 1080 }}
-              rowClassName={() => 'clickable-row'}
-              onRow={(record) => ({
-                onClick: () =>
-                  openAnalysis({
-                    type: record.type,
-                    code: record.code,
-                    name: record.name || record.market?.name,
-                  }),
-              })}
-            />
-          )}
+          {fundCards.length > 0 && <FundCards holdings={fundCards} actions={holdingActions} />}
+          {(tableHoldings.length > 0 || !fundCards.length) &&
+            <HoldingsTable holdings={tableHoldings} loading={loading} actions={holdingActions} />}
         </div>
       )}
 
@@ -787,38 +542,9 @@ export default function Portfolio() {
           ))}
         </section>
       )}
-      {stockDay && (
-        <Modal title="股票日收益依据" open onCancel={() => setStockDay(null)} onOk={() => void saveStockDay()}
-          confirmLoading={stockDaySaving} okText="保存收益依据">
-          {stocksWithDayQuote.length > 1 && (
-            <Select aria-label="选择股票" value={stockDay.id}
-              options={stocksWithDayQuote.map((holding) => ({ value: holding.id, label: holding.name || holding.code }))}
-              onChange={(id) => {
-                const selected = stocksWithDayQuote.find((holding) => holding.id === id)
-                if (selected) {
-                  stockForm.resetFields()
-                  setStockDay(selected)
-                }
-              }} />
-          )}
-          <p>{stockDay.name || stockDay.code} · {stockDay.stock_day_date}</p>
-          <p>行情时间 {stockDay.quote_time?.slice(0, 19).replace('T', ' ')}（北京时间）
-            · 现价 <MoneyText value={stockDay.market?.price} /> · 昨收 <MoneyText value={stockDay.market?.prev_close} /></p>
-          <Form form={stockForm} layout="vertical">
-            <Form.Item name="opening_shares" label="开盘前持有股数" rules={[{ required: true }]}>
-              <InputNumber min={0} precision={4} />
-            </Form.Item>
-            <Form.Item name="confirmed" valuePropName="checked" rules={[{
-              validator: (_, checked) => checked ? Promise.resolve() : Promise.reject(new Error('请先核对成交记录。')),
-            }]}>
-              <Checkbox>确认期初股数及截至所示行情时间的已生效成交完整，流水按成交顺序同步，且期间无转仓、拆股等特殊事件</Checkbox>
-            </Form.Item>
-            <Form.Item name="include_cash_dividends" valuePropName="checked">
-              <Checkbox>纳入当日现金分红，已确认行情昨收未包含这笔分红调整</Checkbox>
-            </Form.Item>
-          </Form>
-        </Modal>
-      )}
+      {stockDay && <StockDayDialog holding={stockDay} stocks={stocksWithDayQuote}
+        onSelect={setStockDay} onClose={() => setStockDay(null)}
+        onSaved={() => { setStockDay(null); void load() }} />}
       {fundPeriod && <FundPeriodDialog key={fundPeriod.holding.id} holding={fundPeriod.holding}
         open={fundPeriod.open} onClose={closeFundPeriod}
         onSaved={() => { closeFundPeriod(); void load() }} />}

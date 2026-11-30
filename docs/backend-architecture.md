@@ -2,10 +2,14 @@
 
 `backend/main.py` 组装应用、路由和生命周期。业务代码按功能放在 `backend/features/`，包括持仓、自选、交易、策略、行情分析、工作台、助手和运行监控。
 
-- `api.py` 负责 HTTP 入参、访问依赖和响应。业务规则放在 `service.py` 或该模块的命名业务文件，例如助手的 `knowledge.py` 和持仓的 `valuation.py`。
-- `repository.py` 及带业务前缀的 repository 文件负责查询、持久化和锁。需要同时修改持仓和交易的用例由交易服务协调同一个数据库事务。表定义和会话引导仍集中在 `models.py`、`database.py`。
-- `integrations/` 负责行情源、SMTP、模型和 Langfuse。业务服务通过具名方法和模型契约调用。跨业务模块使用明确的入口，例如持仓快照 `features.portfolio.repository.snapshot` 和工作台密钥配置 `features.workspace.session.session_key`。
-- `shared/` 只存放多个功能模块共用的能力，包括资产标识与锁、模型请求契约、应用错误与 HTTP 读取。各功能的业务计算保留在自己的目录。
+- `api.py` 和应用中间件负责 HTTP 入参、工作台身份、响应和错误映射。
+- `features/transactions/service.py` 协调买卖、同步、撤销、幂等和事务。交易校验集中在 `rules.py`，`calculation.py` 接收持仓快照及交易，返回重算后的持仓、已实现收益和重放明细。
+- `features/portfolio/valuation_service.py` 读取行情与凭证，由 `valuation.py`、`stock_valuation.py` 和 `fund_valuation.py` 计算估值、股票日收益和基金净值期收益。共同的成交现金流与金额舍入放在 `shared/settlement.py`。
+- `repository.py` 和交易的 `ledger.py` 负责查询、锁、快照及持久化。交易服务控制同一事务的范围。表定义和迁移入口仍在 `models.py`、`database.py`。
+- `integrations/` 承接行情源、SMTP、模型和 Langfuse。持仓页面及助手通过同一估值服务加载数据。
+- 后台执行入口负责调度、重试和状态更新，账本写入仍由业务服务负责。当前账本路径由 HTTP 请求执行，行情定时刷新仍由工作台触发。
+
+前端持仓页协调页面状态。桌面表格、手机基金卡片和两类收益依据弹窗作为独立组件，持仓组件共用 `usePortfolioData` 加载管线及金额格式。API 客户端统一解析错误结构并生成交易幂等请求头，页面保留各自的重试和交互状态。
 
 ## 切换模型接口
 

@@ -26,6 +26,10 @@ def write_transaction(db: Session):
         raise
 
 
+def get_transaction(db, tid):
+    return db.get(Transaction, tid)
+
+
 def lock_transaction(db, tid):
     transaction = db.query(Transaction).filter(Transaction.id == tid).with_for_update().first()
     if not transaction:

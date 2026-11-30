@@ -829,7 +829,7 @@ class Core(unittest.TestCase):
             self.assertIsNone(self.holding("sh600036")["day_profit"])
             quote["sh600036"].update(price=12, prev_close=11)
             tomorrow = market_now + timedelta(days=1)
-            with patch("features.portfolio.valuation.datetime", wraps=datetime) as clock:
+            with patch("features.portfolio.valuation_service.datetime", wraps=datetime) as clock:
                 clock.now.return_value = tomorrow
                 self.assertIsNone(self.holding("sh600036")["day_profit"])
                 quote["sh600036"]["quote_time"] = tomorrow.strftime("%Y%m%d%H%M%S")

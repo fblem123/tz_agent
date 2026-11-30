@@ -1,10 +1,9 @@
 import type { Dayjs } from 'dayjs'
-import { isAxiosError } from 'axios'
 import type { Transaction, TransactionInput } from '../api/types'
 import { useEffect, useRef, useState } from 'react'
 import { Alert, Modal, Form, Select, Input, InputNumber, DatePicker, Switch, message } from 'antd'
 import dayjs from 'dayjs'
-import { apiErrorMessage, createTransactionRequestId, txApi } from '../api/client'
+import { createTransactionRequestId, transactionRejection, txApi } from '../api/client'
 import { useWorkspace } from '../context/WorkspaceContext'
 import AssetAutoComplete from './AssetAutoComplete'
 
@@ -36,8 +35,7 @@ function savePending(key: string, submission?: Submission) {
 }
 
 function rejectionReason(error: unknown) {
-  if (!isAxiosError(error) || !error.response || ![404, 409, 422].includes(error.response.status)) return ''
-  const reason = apiErrorMessage(error, '')
+  const reason = transactionRejection(error)?.detail ?? ''
   return reason === '工作台会话已更换，请重新加载页面。' ? '' : reason
 }
 

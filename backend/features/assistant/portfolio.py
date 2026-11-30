@@ -10,7 +10,8 @@ from features.portfolio.repository import snapshot
 from features.assistant.schemas import QueryIntent
 from integrations.market.funds import fetch_funds
 from integrations.market.stocks import fetch_stocks
-from features.portfolio.valuation import QUOTE_MAX_AGE, load_valuations
+from features.portfolio.valuation import QUOTE_MAX_AGE
+from features.portfolio.valuation_service import load_valuations
 
 MAX_HOLDINGS = 200
 MAX_ROWS = 20

@@ -1,7 +1,6 @@
 import type { TableColumnsType } from 'antd'
 import type { Transaction, TransactionAction, TransactionFilters, TransactionReversalAudit } from '../api/types'
 import { useState, useEffect, useRef } from 'react'
-import { isAxiosError } from 'axios'
 import {
   Alert,
   Table,
@@ -18,7 +17,7 @@ import {
   Empty,
 } from 'antd'
 import { PlusOutlined, DeleteOutlined, SyncOutlined, SearchOutlined } from '@ant-design/icons'
-import { apiErrorMessage, createTransactionRequestId, txApi } from '../api/client'
+import { apiErrorMessage, createTransactionRequestId, transactionRejection, txApi } from '../api/client'
 import { useWorkspace } from '../context/WorkspaceContext'
 import { MoneyText, AssetIdentity } from '../components/Formatters'
 
@@ -77,15 +76,15 @@ export default function Transactions() {
       message.success('交易已撤销，持仓已重算')
       triggerRefresh()
     } catch (error) {
-      const response = isAxiosError<{ code?: string }>(error) ? error.response : undefined
-      if (response?.data?.code === 'TRADE_ALREADY_REVERSED') {
+      const rejection = transactionRejection(error)
+      if (rejection?.code === 'TRADE_ALREADY_REVERSED') {
         reversalAttempts.current.delete(id)
         setReverseTarget(undefined)
         triggerRefresh()
-      } else if ([404, 409, 422].includes(response?.status ?? 0) && apiErrorMessage(error, '')) {
+      } else if (rejection?.detail) {
         reversalAttempts.current.delete(id)
         setReversePending(false)
-        setReverseError(apiErrorMessage(error))
+        setReverseError(rejection.detail)
       } else {
         setReversePending(true)
       }
