@@ -5,6 +5,7 @@ import type { Holding, HoldingInput, Portfolio as PortfolioData } from '../api/t
 import { useState, useEffect, useMemo, useRef } from 'react'
 import {
   Table,
+  Grid,
   Checkbox,
   Button,
   Modal,
@@ -54,7 +55,9 @@ export default function Portfolio() {
   const [stockDay, setStockDay] = useState<Holding | null>(null)
   const [stockDaySaving, setStockDaySaving] = useState(false)
   const [stockForm] = Form.useForm<{ opening_shares: number; confirmed: boolean; include_cash_dividends: boolean }>()
-  const [fundPeriod, setFundPeriod] = useState<Holding | null>(null)
+  const [fundPeriod, setFundPeriod] = useState<{ holding: Holding; open: boolean }>()
+  const closeFundPeriod = () => setFundPeriod((current) => current && { ...current, open: false })
+  const openFundPeriod = (holding: Holding) => setFundPeriod({ holding, open: true })
   const [editItem, setEditItem] = useState<Holding | null>(null)
   const [form] = Form.useForm<Omit<HoldingInput, 'buy_date'> & { buy_date?: Dayjs }>()
 
@@ -201,6 +204,11 @@ export default function Portfolio() {
     return holdings
   }, [holdings, stocks, funds, tabFilter])
 
+  const screens = Grid.useBreakpoint()
+  const compact = screens.md === undefined ? window.matchMedia('(max-width: 767px)').matches : !screens.md
+  const tableHoldings = compact ? filteredHoldings.filter((holding) => holding.type !== 'fund') : filteredHoldings
+  const fundCards = compact && tabFilter !== 'stock' ? funds : []
+
   const totalAssets = summary.total_assets || 0
   const stockRatio = totalAssets > 0 ? Math.round(((summary.stock_assets || 0) / totalAssets) * 100) : 0
   const fundRatio = totalAssets > 0 ? 100 - stockRatio : 0
@@ -324,6 +332,25 @@ export default function Portfolio() {
       ],
     }
   }, [holdings, isDark, privacyMode])
+
+  const renderHoldingActions = (holding: Holding, card: boolean) => (
+    <Space size={4} wrap onClick={(event) => event.stopPropagation()}>
+      <Tooltip title="K线 / 净值诊断">
+        <Button type="text" size="small" aria-label="净值诊断" icon={<LineChartOutlined />}
+          onClick={() => openAnalysis({ type: holding.type, code: holding.code, name: holding.name || holding.market?.name })} />
+      </Tooltip>
+      <Tooltip title="编辑持仓">
+        <Button type="text" size="small" aria-label="编辑持仓" icon={<EditOutlined />} onClick={() => openEdit(holding)} />
+      </Tooltip>
+      {!card && holding.type === 'fund' && holding.quote_status === 'available'
+        && holding.fund_nav_date && holding.fund_previous_nav_date && (
+          <Button type="link" size="small" onClick={() => openFundPeriod(holding)}>收益依据</Button>
+      )}
+      <Popconfirm title="确认删除该条持仓？" onConfirm={() => handleDelete(holding.id)}>
+        <Button type="text" size="small" danger aria-label="删除持仓" icon={<DeleteOutlined />} />
+      </Popconfirm>
+    </Space>
+  )
 
   const columns: TableColumnsType<Holding> = [
     {
@@ -468,27 +495,7 @@ export default function Portfolio() {
       align: 'right',
       width: 130,
       fixed: 'right',
-      render: (_, r) => (
-        <Space size={4} onClick={(e) => e.stopPropagation()}>
-          <Tooltip title="K线 / 净值诊断">
-            <Button
-              type="text"
-              size="small"
-              icon={<LineChartOutlined />}
-              onClick={() => openAnalysis({ type: r.type, code: r.code, name: r.name || r.market?.name })}
-            />
-          </Tooltip>
-          <Tooltip title="编辑持仓">
-            <Button type="text" size="small" icon={<EditOutlined />} onClick={() => openEdit(r)} />
-          </Tooltip>
-          {r.type === 'fund' && r.quote_status === 'available' && r.fund_nav_date && r.fund_previous_nav_date && (
-            <Button type="link" size="small" onClick={() => setFundPeriod(r)}>收益依据</Button>
-          )}
-          <Popconfirm title="确认删除该条持仓？" onConfirm={() => handleDelete(r.id)}>
-            <Button type="text" size="small" danger icon={<DeleteOutlined />} />
-          </Popconfirm>
-        </Space>
-      ),
+      render: (_, holding) => renderHoldingActions(holding, false),
     },
   ]
 
@@ -623,7 +630,7 @@ export default function Portfolio() {
         <div
           style={{
             display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(420px, 1fr))',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 420px), 1fr))',
             gap: 14,
             marginBottom: 16,
           }}
@@ -725,23 +732,46 @@ export default function Portfolio() {
             </Space>
           </div>
 
-          <Table
-            rowKey="id"
-            dataSource={filteredHoldings}
-            columns={columns}
-            loading={loading}
-            pagination={false}
-            scroll={{ x: 1080 }}
-            rowClassName={() => 'clickable-row'}
-            onRow={(record) => ({
-              onClick: () =>
-                openAnalysis({
-                  type: record.type,
-                  code: record.code,
-                  name: record.name || record.market?.name,
-                }),
-            })}
-          />
+          {fundCards.length > 0 && (
+            <div className="portfolio-fund-cards">
+              {fundCards.map((holding) => (
+                <article className="portfolio-fund-card" key={holding.id} data-testid={`fund-card-${holding.code}`}
+                  aria-labelledby={`fund-card-title-${holding.id}`}>
+                  <h3 id={`fund-card-title-${holding.id}`}>{holding.name || holding.market?.name || holding.code}</h3>
+                  <span className="code-chip">{holding.code}</span>
+                  <dl className="portfolio-fund-metrics">
+                    <div><dt>持仓金额</dt><dd><MoneyText value={holding.holding_amount} /></dd></div>
+                    <div><dt>净值期收益</dt><dd>{holding.day_profit == null ? '暂缺' : <SignedMoney value={holding.day_profit} />}</dd></div>
+                    <div><dt>累计盈亏</dt><dd><SignedMoney value={holding.total_profit} /></dd></div>
+                    <div><dt>净值日期</dt><dd>{holding.fund_nav_date ?? '暂缺'}</dd></div>
+                  </dl>
+                  <div className="portfolio-fund-actions">
+                    <Button onClick={() => openFundPeriod(holding)}>收益依据</Button>
+                    {renderHoldingActions(holding, true)}
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+          {(tableHoldings.length > 0 || !fundCards.length) && (
+            <Table
+              rowKey="id"
+              dataSource={tableHoldings}
+              columns={columns}
+              loading={loading}
+              pagination={false}
+              scroll={{ x: 1080 }}
+              rowClassName={() => 'clickable-row'}
+              onRow={(record) => ({
+                onClick: () =>
+                  openAnalysis({
+                    type: record.type,
+                    code: record.code,
+                    name: record.name || record.market?.name,
+                  }),
+              })}
+            />
+          )}
         </div>
       )}
 
@@ -789,8 +819,9 @@ export default function Portfolio() {
           </Form>
         </Modal>
       )}
-      {fundPeriod && <FundPeriodDialog holding={fundPeriod} onClose={() => setFundPeriod(null)}
-        onSaved={() => { setFundPeriod(null); void load() }} />}
+      {fundPeriod && <FundPeriodDialog key={fundPeriod.holding.id} holding={fundPeriod.holding}
+        open={fundPeriod.open} onClose={closeFundPeriod}
+        onSaved={() => { closeFundPeriod(); void load() }} />}
 
       {/* 新增 / 编辑持仓弹窗 */}
       <Modal

@@ -842,6 +842,11 @@ body {
     padding: 8px 12px;
   }
 
+  .app-topbar-actions {
+    max-width: 100%;
+    flex-wrap: wrap;
+  }
+
   .app-control-label {
     display: none;
   }
@@ -861,3 +866,103 @@ body {
 }
 
 .workspace-cover-link:hover { color: white; background: #1a46ba; }
+
+.portfolio-fund-cards {
+  display: grid;
+  gap: 12px;
+  padding: 12px;
+}
+
+.portfolio-fund-card {
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface);
+}
+
+.portfolio-fund-card h3 {
+  margin: 0 0 4px;
+  overflow-wrap: anywhere;
+}
+
+.portfolio-fund-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin: 12px 0;
+}
+
+.portfolio-fund-metrics dt,
+.fund-period-context dt {
+  color: var(--text-secondary);
+}
+
+.portfolio-fund-metrics dd,
+.fund-period-context dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.portfolio-fund-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.portfolio-fund-actions > .ant-btn {
+  min-height: 44px;
+}
+
+.fund-period-dialog .ant-modal-title {
+  padding-inline-end: 28px;
+  overflow-wrap: anywhere;
+}
+
+.fund-period-dialog .ant-modal-body {
+  overflow: auto;
+  overscroll-behavior: contain;
+  max-height: max(100px, calc(var(--fund-dialog-height, 100dvh) - 230px));
+}
+
+.fund-period-context {
+  display: grid;
+  gap: 6px;
+  margin: 0 0 16px;
+}
+
+.fund-period-context > div {
+  display: grid;
+  grid-template-columns: 7em minmax(0, 1fr);
+  gap: 8px;
+}
+
+@media (max-width: 767px) {
+  .fund-period-dialog.ant-modal {
+    top: 8px;
+    padding-bottom: 8px;
+  }
+
+  .fund-period-dialog .ant-modal-content {
+    display: flex;
+    flex-direction: column;
+    max-height: calc(var(--fund-dialog-height, 100dvh) - 16px);
+    padding: 14px;
+  }
+
+  .fund-period-dialog .ant-modal-header,
+  .fund-period-dialog .ant-modal-footer {
+    flex-shrink: 0;
+  }
+
+  .fund-period-dialog .ant-modal-body {
+    min-height: 0;
+    max-height: none;
+  }
+
+  .fund-period-dialog .ant-input-number-input {
+    font-size: 16px;
+  }
+}

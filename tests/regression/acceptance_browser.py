@@ -15,6 +15,27 @@ SIGN_IN = re.compile(r"^登\s*录$")
 
 
 class Acceptance(unittest.TestCase):
+    def register(self, page, email):
+        page.goto(BASE + "/?action=register")
+        register = page.get_by_role("dialog", name="注册个人工作台")
+        register.get_by_label("邮箱", exact=True).fill(email)
+        with page.expect_response("**/login/register/code") as challenge:
+            register.get_by_role("button", name="发送验证码").click()
+        self.assertEqual(challenge.value.status, 204)
+        register.get_by_label("邮箱验证码").fill(Path("/fixture", email + ".code").read_text())
+        register.get_by_label("密码", exact=True).fill(PASSWORD)
+        register.get_by_label("确认密码").fill(PASSWORD)
+        register.get_by_role("button", name=re.compile(r"^注\s*册$")).click()
+        expect(page.get_by_role("heading", name="持仓总览", exact=True)).to_be_visible()
+
+    def sign_in(self, page, email):
+        page.goto(BASE + "/?action=login")
+        login = page.get_by_role("dialog", name="登录个人工作台")
+        login.get_by_label("邮箱或用户名").fill(email)
+        login.get_by_label("密码", exact=True).fill(PASSWORD)
+        login.get_by_role("button", name=SIGN_IN).click()
+        expect(page.get_by_role("heading", name="持仓总览", exact=True)).to_be_visible()
+
     def workflow(self, browser, profile):
         email = f"{profile}@example.org"
         options = {"viewport": {"width": 1440, "height": 900}} if profile == "desktop" else {
@@ -60,17 +81,7 @@ class Acceptance(unittest.TestCase):
                 dialog.locator('input[id$="price"]').fill(str(price))
                 dialog.locator('input[id$="shares"]').fill(str(shares))
 
-            page.goto(BASE + "/?action=register")
-            register = page.get_by_role("dialog", name="注册个人工作台")
-            register.get_by_label("邮箱", exact=True).fill(email)
-            with page.expect_response("**/login/register/code") as challenge:
-                register.get_by_role("button", name="发送验证码").click()
-            self.assertEqual(challenge.value.status, 204)
-            register.get_by_label("邮箱验证码").fill(Path("/fixture", email + ".code").read_text())
-            register.get_by_label("密码", exact=True).fill(PASSWORD)
-            register.get_by_label("确认密码").fill(PASSWORD)
-            register.get_by_role("button", name=re.compile(r"^注\s*册$")).click()
-            expect(page.get_by_role("heading", name="持仓总览", exact=True)).to_be_visible()
+            self.register(page, email)
             expect(page.get_by_text("添加股票或公募基金", exact=False)).to_be_visible()
             self.assertEqual(read("/api/portfolio")["holdings"], [])
             print(profile, "registration and empty portfolio PASS", flush=True)
@@ -202,10 +213,14 @@ class Acceptance(unittest.TestCase):
                     "type": "fund", "code": code, "name": name, "holding_amount": 110, "yield_rate": 0,
                 })
             page.reload()
-            for name in fund_names.values():
-                row = page.get_by_role("row").filter(has_text=name)
-                expect(row.get_by_text("暂缺", exact=True)).to_be_visible()
-            first_fund = page.get_by_role("row").filter(has_text=fund_names["000001"])
+            def fund_locator(code):
+                if profile == "mobile":
+                    return page.get_by_test_id(f"fund-card-{code}")
+                return page.locator(f'tr[data-row-key="{holding(code)["id"]}"]')
+
+            for code in fund_names:
+                expect(fund_locator(code).get_by_text("暂缺", exact=True)).to_be_visible()
+            first_fund = fund_locator("000001")
             first_fund.get_by_role("button", name="收益依据").click()
             evidence = page.get_by_role("dialog", name=f"基金收益依据 · {fund_names['000001']}")
             evidence.get_by_label("期末金额（元）").fill("110")
@@ -288,12 +303,7 @@ class Acceptance(unittest.TestCase):
             self.assertEqual(logout.value.status, 204)
             page.wait_for_url(BASE + "/")
             self.assertEqual(context.request.get(BASE + "/api/access").status, 403)
-            page.goto(BASE + "/?action=login")
-            login = page.get_by_role("dialog", name="登录个人工作台")
-            login.get_by_label("邮箱或用户名").fill(email)
-            login.get_by_label("密码", exact=True).fill(PASSWORD)
-            login.get_by_role("button", name=SIGN_IN).click()
-            expect(page.get_by_role("heading", name="持仓总览", exact=True)).to_be_visible()
+            self.sign_in(page, email)
             new_access = read("/api/access")
             self.assertNotEqual(new_access["workspace_session"], old_access["workspace_session"])
             self.assertEqual(new_access["trade_retry_scope"], old_access["trade_retry_scope"])
@@ -304,6 +314,126 @@ class Acceptance(unittest.TestCase):
             expect(protected).to_have_count(3)
             expect(target_row.get_by_text("已撤销", exact=True)).to_be_visible()
             print(profile, "A-01–A-04 and reversal: API and UI agree after refresh and re-login", flush=True)
+
+    def seed_fund_workspace(self, page, context, email):
+        self.register(page, email)
+
+        def request(method, path, data=None):
+            access = context.request.get(BASE + "/api/access")
+            self.assertEqual(access.status, 200)
+            response = context.request.fetch(BASE + path, method=method, data=data,
+                headers={"X-Workspace-Session": access.json()["workspace_session"]})
+            self.assertEqual(response.status, 200, response.text())
+            return response.json()
+
+        names = {"000001": "独立验收基金甲", "000002": "超长基金名称验收全球均衡配置人民币交易型开放式指数证券投资基金联接基金"}
+        for code, amount in (("000001", 110), ("000002", 220)):
+            request("POST", "/api/portfolio", {
+                "type": "fund", "code": code, "name": names[code],
+                "holding_amount": amount, "yield_rate": 0,
+            })
+        holdings = {row["code"]: row for row in request("GET", "/api/portfolio")["holdings"]}
+        self.save_fund_via_api(request, holdings["000001"], 110)
+        return request, holdings
+
+    @staticmethod
+    def save_fund_via_api(request, fund, amount):
+        request("PUT", f"/api/portfolio/{fund['id']}/fund-period", {
+            "basis": "closing_amount", "amount": amount, "confirmed": True,
+            "nav_date": fund["fund_nav_date"], "previous_nav_date": fund["fund_previous_nav_date"],
+        })
+
+    def assert_fund_groups(self, page, request, holdings):
+        data = request("GET", "/api/portfolio")
+        by_code = {row["code"]: row for row in data["holdings"]}
+        self.assertEqual([by_code[code]["day_profit"] for code in holdings], [10, 20])
+        region = page.get_by_role("region", name="基金净值日收益")
+        for code, profit in (("000001", 10), ("000002", 20)):
+            date = holdings[code]["fund_nav_date"]
+            self.assertIn({"nav_date": date, "profit": profit, "incomplete": True, "missing_count": 1},
+                          data["summary"]["fund_daily_by_date"])
+            expect(region.get_by_text(date, exact=False)).to_contain_text(f"+¥{profit}.00")
+        self.assertEqual(len(data["summary"]["fund_daily_by_date"]), 2)
+
+    def test_second_fund_basis_round_trip_via_real_api(self):
+        with sync_playwright() as playwright, playwright.chromium.launch() as browser:
+            with browser.new_context(ignore_https_errors=True, viewport={"width": 1440, "height": 900}) as context:
+                page = context.new_page()
+                request, holdings = self.seed_fund_workspace(page, context, "fund-data@example.org")
+                self.assertIsNone(holdings["000002"]["day_profit"])
+                self.save_fund_via_api(request, holdings["000002"], 220)
+                page.reload()
+                self.assert_fund_groups(page, request, holdings)
+                row = page.locator(f'tr[data-row-key="{holdings["000002"]["id"]}"]')
+                expect(row.get_by_text("+¥20.00", exact=True)).to_be_visible()
+                expect(page.get_by_test_id("fund-card-000002")).to_have_count(0)
+
+    def test_mobile_second_fund_button_save_refresh_and_relogin(self):
+        with sync_playwright() as playwright, playwright.chromium.launch() as browser:
+            for width in (320, 360, 390, 430):
+                with self.subTest(width=width), browser.new_context(ignore_https_errors=True,
+                    viewport={"width": width, "height": 844}, is_mobile=True, has_touch=True,
+                ) as context:
+                    page = context.new_page()
+                    email = f"fund-ui-{width}@example.org"
+                    request, holdings = self.seed_fund_workspace(page, context, email)
+                    target = holdings["000002"]
+                    page.reload()
+                    card = page.get_by_test_id("fund-card-000002")
+                    expect(card.get_by_role("heading")).to_have_text(target["name"])
+                    expect(card.get_by_text(target["fund_nav_date"], exact=True)).to_be_visible()
+                    expect(card.get_by_text("¥220.00", exact=True)).to_be_visible()
+                    document_width = page.evaluate("document.documentElement.scrollWidth")
+                    if document_width != width:
+                        overflow = page.evaluate("""width => Array.from(document.querySelectorAll('body *'))
+                            .filter(node => node.getBoundingClientRect().right > width + 2)
+                            .slice(0, 20).map(node => [node.tagName, String(node.className), node.getBoundingClientRect().right])
+                        """, width)
+                        self.fail(f"{document_width}px document at {width}px: {overflow}")
+                    button = card.get_by_role("button", name="收益依据", exact=True)
+                    button.tap()
+                    dialog = page.get_by_role("dialog", name=f'基金收益依据 · {target["name"]}')
+                    expect(dialog.get_by_text("000002", exact=True)).to_be_visible()
+                    expect(dialog.get_by_text(f'{target["fund_previous_nav_date"]} 至 {target["fund_nav_date"]}')).to_be_visible()
+                    expect(dialog.get_by_text("腾讯基金净值")).to_be_visible()
+                    expect(dialog.get_by_text("基金平台对账记录")).to_be_visible()
+                    expect(dialog.get_by_text("缺少有效确认依据")).to_be_visible()
+                    amount = dialog.get_by_label("期末金额（元）")
+                    amount.tap()
+                    expect(amount).to_be_focused()
+                    expect(amount).to_have_attribute("inputmode", "decimal")
+                    # Shrink the viewport while the numeric input has focus to exercise the keyboard layout.
+                    page.set_viewport_size({"width": width, "height": 440})
+                    amount.fill("220")
+                    amount.press("Tab")
+                    confirm = dialog.get_by_role("checkbox")
+                    expect(confirm).to_be_focused()
+                    confirm.press("Space")
+                    save = dialog.get_by_role("button", name="保存收益依据")
+                    expect(save).to_be_in_viewport()
+                    with page.expect_response(f'**/api/portfolio/{target["id"]}/fund-period') as saved:
+                        save.tap()
+                    self.assertEqual(saved.value.status, 200)
+                    self.assertEqual(saved.value.request.post_data_json["amount"], 220)
+                    expect(dialog).not_to_be_visible()
+                    page.set_viewport_size({"width": width, "height": 844})
+                    page.reload()
+                    expect(card.get_by_text("+¥20.00", exact=True)).to_be_visible()
+                    self.assert_fund_groups(page, request, holdings)
+                    with page.expect_response("**/api/logout") as logout:
+                        page.get_by_role("button", name="退出登录").tap()
+                    self.assertEqual(logout.value.status, 204)
+                    page.wait_for_url(BASE + "/")
+                    self.assertEqual(context.request.get(BASE + "/api/access").status, 403)
+                    self.sign_in(page, email)
+                    expect(card.get_by_text("+¥20.00", exact=True)).to_be_visible()
+                    self.assert_fund_groups(page, request, holdings)
+                    button.press("Enter")
+                    expect(dialog.get_by_text("依据完整，已核算收益")).to_be_visible()
+                    dialog.get_by_label("期末金额（元）").press("Escape")
+                    expect(dialog).not_to_be_visible()
+                    expect(button).to_be_focused()
+                    print(f"mobile {width}px second fund touch save, refresh and relogin PASS", flush=True)
 
     def test_desktop_and_mobile(self):
         with sync_playwright() as playwright:

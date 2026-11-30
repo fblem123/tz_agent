@@ -1,5 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Button, Checkbox, DatePicker, Form, InputNumber, Modal, Select, Space, message } from 'antd'
+import type { CSSProperties } from 'react'
 import type { Dayjs } from 'dayjs'
 import { apiErrorMessage, portfolioApi } from '../api/client'
 import type { FundPeriodInput, Holding } from '../api/types'
@@ -8,8 +9,9 @@ type PeriodForm = Omit<FundPeriodInput, 'nav_date' | 'previous_nav_date' | 'flow
   flows?: (Omit<FundPeriodInput['flows'][number], 'effective_date'> & { effective_date: Dayjs })[]
 }
 
-export default function FundPeriodDialog({ holding, onClose, onSaved }: {
+export default function FundPeriodDialog({ holding, open, onClose, onSaved }: {
   holding: Holding
+  open: boolean
   onClose: () => void
   onSaved: () => void
 }) {
@@ -18,9 +20,19 @@ export default function FundPeriodDialog({ holding, onClose, onSaved }: {
   const [saving, setSaving] = useState(false)
   const start = holding.fund_previous_nav_date
   const end = holding.fund_nav_date
+  const canSave = holding.quote_status === 'available' && Boolean(start && end)
+  const [viewportHeight, setViewportHeight] = useState<number>()
+  useEffect(() => {
+    const viewport = window.visualViewport
+    if (!open || !viewport) return
+    const resize = () => setViewportHeight(viewport.height)
+    resize()
+    viewport.addEventListener('resize', resize)
+    return () => viewport.removeEventListener('resize', resize)
+  }, [open])
 
   async function save() {
-    if (saving || !start || !end) return
+    if (saving || !canSave || !start || !end) return
     const values = await form.validateFields().catch(() => null)
     if (!values || !values.confirmed) return
     setSaving(true)
@@ -46,10 +58,20 @@ export default function FundPeriodDialog({ holding, onClose, onSaved }: {
   }
 
   return (
-    <Modal title={`基金收益依据 · ${holding.name || holding.code}`} open
-      onCancel={onClose} onOk={() => void save()} confirmLoading={saving} okText="保存收益依据">
-      <p>净值期间 {start} 至 {end}。请根据基金平台的确认记录填写。</p>
-      <Form form={form} layout="vertical" initialValues={{ basis: 'closing_amount' }}>
+    <Modal title={`基金收益依据 · ${holding.name || holding.market?.name || holding.code}`}
+      open={open} className="fund-period-dialog" destroyOnClose
+      style={{ "--fund-dialog-height": viewportHeight ? `${viewportHeight}px` : undefined } as CSSProperties}
+      onCancel={() => { if (!saving) onClose() }} onOk={() => void save()} confirmLoading={saving}
+      okText="保存收益依据" okButtonProps={{ disabled: !canSave }}>
+      <dl className="fund-period-context">
+        <div><dt>基金代码</dt><dd>{holding.code}</dd></div>
+        <div><dt>依据日期</dt><dd>{start && end ? `${start} 至 ${end}` : '净值期间暂缺'}</dd></div>
+        <div><dt>净值来源</dt><dd>{holding.quote_source || '暂缺'}</dd></div>
+        <div><dt>确认记录来源</dt><dd>基金平台对账记录</dd></div>
+        <div><dt>本期完整性</dt><dd>{!canSave ? '净值缺失或过期，暂无法核算'
+          : holding.day_profit == null ? '缺少有效确认依据' : '依据完整，已核算收益'}</dd></div>
+      </dl>
+      {canSave && <Form form={form} layout="vertical" preserve={false} initialValues={{ basis: 'closing_amount' }}>
         <Form.Item name="basis" label="金额或份额口径">
           <Select options={[
             { value: 'closing_amount', label: '期末金额（期间无资金变动）' },
@@ -88,7 +110,7 @@ export default function FundPeriodDialog({ holding, onClose, onSaved }: {
                       <InputNumber min={0.01} precision={2} />
                     </Form.Item>
                     <Form.Item name={[name, 'fee']} label="确认费用" rules={[{ required: true }]}>
-                      <InputNumber min={0} precision={2} />
+                      <InputNumber min={0} precision={2} inputMode="decimal" />
                     </Form.Item>
                   </Space>
                   <Button onClick={() => remove(name)}>移除申赎</Button>
@@ -100,7 +122,7 @@ export default function FundPeriodDialog({ holding, onClose, onSaved }: {
         </> : (
           <Form.Item name="amount" label={basis === 'opening_amount' ? '期初金额（元）' : '期末金额（元）'}
             rules={[{ required: true }]}>
-            <InputNumber min={0} precision={2} />
+            <InputNumber min={0} precision={2} inputMode="decimal" />
           </Form.Item>
         )}
         <Form.Item name="confirmed" valuePropName="checked" rules={[{
@@ -110,7 +132,7 @@ export default function FundPeriodDialog({ holding, onClose, onSaved }: {
             ? '确认已录入本期间全部已生效申赎，且无分红或其他资金变动'
             : '确认金额属于所选时点，且本期间无申赎、分红或其他资金变动'}</Checkbox>
         </Form.Item>
-      </Form>
+      </Form>}
     </Modal>
   )
 }
