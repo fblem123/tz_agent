@@ -8,7 +8,7 @@ from database import get_db
 from features.transactions import repository
 from features.transactions import service as transactions
 from shared.assets.types import AssetType
-from features.transactions.rules import TradeAction, TransactionBatch, TransactionCreate, TransactionDeletionBatch
+from features.transactions.rules import TradeAction, TransactionBatch, TransactionCreate, TransactionDeletionBatch, TransactionReversal
 
 router = APIRouter(prefix="/api/transactions", tags=["transactions"])
 RequestKey = Annotated[UUID, Header(alias="Idempotency-Key")]
@@ -23,7 +23,10 @@ def list_transactions(
     end_date: Optional[str] = Query(None),
     db: Session = Depends(get_db),
 ):
-    return [transactions.trade_result(row) for row in repository.list_rows(db, type, action, keyword, start_date, end_date)]
+    rows = repository.list_rows(db, type, action, keyword, start_date, end_date)
+    events = repository.events_for_rows(db, rows)
+    return [transactions.trade_result(row, tracked=(row.id, "apply") in events,
+                                      reversal=events.get((row.id, "reverse"))) for row in rows]
 
 
 @router.post("")
@@ -54,3 +57,13 @@ def delete_transaction(tid: int, db: Session = Depends(get_db)):
 @router.post("/{tid}/sync")
 def sync_transaction(tid: int, request_id: RequestKey, db: Session = Depends(get_db)):
     return transactions.sync_transaction(db, tid, request_id)
+
+
+@router.post("/{tid}/reversal")
+def reverse_transaction(tid: int, body: TransactionReversal, request_id: RequestKey, db: Session = Depends(get_db)):
+    return transactions.reverse_transaction(db, tid, body.reason, request_id)
+
+
+@router.get("/{tid}/reversal")
+def read_reversal(tid: int, db: Session = Depends(get_db)):
+    return transactions.read_reversal(db, tid)

@@ -3,6 +3,7 @@ from sqlalchemy import delete, func, select, tuple_
 
 from database import read_rows
 from models import FundPeriod, Holding, StockDay, Transaction
+from features.transactions.ledger import active_trade
 from shared.assets.codes import normalize_stock_code
 
 
@@ -44,11 +45,18 @@ def flush(db):
 
 
 def remove(db, row):
-    if row.type == "fund":
-        db.execute(delete(FundPeriod).where(FundPeriod.holding_id == row.id))
-    elif row.type == "stock":
-        db.execute(delete(StockDay).where(StockDay.holding_id == row.id))
+    invalidate_yield_evidence(db, row)
     db.delete(row)
+
+
+def invalidate_yield_evidence(db, holding):
+    if holding is None:
+        return []
+    model = FundPeriod if holding.type == "fund" else StockDay
+    records = db.execute(delete(model).where(model.holding_id == holding.id)
+                         .returning(*model.__table__.columns)).mappings()
+    return [{key: value.isoformat() if hasattr(value, "isoformat") else value
+             for key, value in row.items()} for row in records]
 
 
 def lock_matching(db, asset_type, aliases):
@@ -88,7 +96,7 @@ def save_fund_period(db, holding, body, pair):
 def fund_activity(db, code, start, end):
     rows = db.scalars(select(Transaction).where(
         Transaction.type == "fund", Transaction.code == code,
-        Transaction.date > start, Transaction.date <= end,
+        Transaction.date > start, Transaction.date <= end, active_trade(),
     ))
     return [row.action for row in rows]
 
@@ -102,7 +110,7 @@ async def fund_period_activity(evidence):
     codes = {period.code for period in periods}
     rows = await read_rows(select(Transaction).where(
         Transaction.type == "fund", Transaction.code.in_(codes),
-        Transaction.date > earliest, Transaction.date <= latest,
+        Transaction.date > earliest, Transaction.date <= latest, active_trade(),
     ))
     by_code = {}
     for row in rows:
@@ -116,7 +124,7 @@ async def fund_period_activity(evidence):
 
 def _stock_trades(day):
     return select(Transaction).where(
-        Transaction.type == "stock", Transaction.date == day,
+        Transaction.type == "stock", Transaction.date == day, active_trade(),
     ).order_by(Transaction.id)
 
 

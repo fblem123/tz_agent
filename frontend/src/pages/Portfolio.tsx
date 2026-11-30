@@ -432,6 +432,13 @@ export default function Portfolio() {
       ) : v == null ? <span className="text-muted">暂缺</span> : <SignedMoney value={v} strong />,
     },
     {
+      title: '账本已实现收益',
+      dataIndex: 'realized_profit',
+      align: 'right',
+      width: 130,
+      render: (value) => value == null ? <span className="text-muted">未核算</span> : <SignedMoney value={value} />,
+    },
+    {
       title: '持有总盈亏',
       dataIndex: 'total_profit',
       align: 'right',

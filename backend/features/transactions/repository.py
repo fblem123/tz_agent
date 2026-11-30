@@ -2,13 +2,14 @@ from contextlib import contextmanager
 from datetime import date
 
 from shared.errors import ApplicationError
-from sqlalchemy import or_
+from sqlalchemy import or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import OperationalError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
-from models import Transaction, TransactionRequest
+from models import TradeLedgerEvent, Transaction, TransactionRequest
+from features.transactions.ledger import active_trade
 
 
 @contextmanager
@@ -30,6 +31,7 @@ def lock_transaction(db, tid):
     if not transaction:
         raise ApplicationError(404, "记录不存在")
     return transaction
+
 
 def claim_request(db, key, fingerprint):
     insert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
@@ -79,3 +81,38 @@ def list_rows(db, type, action, keyword, start_date, end_date):
         except ValueError:
             pass
     return q.order_by(Transaction.date.desc(), Transaction.id.desc()).all()
+
+
+def reversal(db, tid):
+    return db.scalar(select(TradeLedgerEvent).filter_by(transaction_id=tid, operation="reverse"))
+
+
+def segment_baseline(db, segment):
+    return db.scalar(
+        select(TradeLedgerEvent).filter_by(segment=segment, operation="apply")
+        .order_by(TradeLedgerEvent.id).limit(1)
+    )
+
+
+def segment_applications(db, segment):
+    return db.execute(
+        select(TradeLedgerEvent, Transaction)
+        .join(Transaction, Transaction.id == TradeLedgerEvent.transaction_id)
+        .where(TradeLedgerEvent.segment == segment, TradeLedgerEvent.operation == "apply", active_trade())
+        .order_by(TradeLedgerEvent.id)
+    ).all()
+
+
+def add_reversal(db, event):
+    db.add(event)
+    db.flush()
+
+
+def events_for_rows(db, rows):
+    if not rows:
+        return {}
+    events = db.scalars(select(TradeLedgerEvent).options(load_only(
+        TradeLedgerEvent.transaction_id, TradeLedgerEvent.operation, TradeLedgerEvent.reason,
+        TradeLedgerEvent.request_id, TradeLedgerEvent.created_at,
+    )).where(TradeLedgerEvent.transaction_id.in_([row.id for row in rows])))
+    return {(event.transaction_id, event.operation): event for event in events}

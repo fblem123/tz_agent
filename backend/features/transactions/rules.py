@@ -76,3 +76,8 @@ class TransactionDeletionBatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     ids: list[Annotated[int, Field(strict=True, gt=0)]] = Field(min_length=1, max_length=100)
+
+
+class TransactionReversal(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    reason: str = Field(min_length=1, max_length=500)

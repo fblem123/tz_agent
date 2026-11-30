@@ -15,6 +15,7 @@ from features.portfolio.fund_valuation import covers_ledger, nav_pair
 from features.portfolio.schemas import HoldingCreate, HoldingUpdate
 from features.portfolio.stock_valuation import calculate_day, decimal_value, trade_digest
 from features.portfolio.valuation import CHINA_TIME, QUOTE_MAX_AGE, quote_timestamp, load_valuations, summarize_valuations
+from features.transactions.ledger import realized_by_holding
 from integrations.market.funds import fetch_funds
 from integrations.market.stocks import fetch_stocks
 from shared.assets.codes import normalize_asset_code
@@ -50,6 +51,9 @@ def _parse_date_str(val: Optional[str]) -> Optional[date]:
 async def list_holdings():
     holdings = await repository.snapshot()
     as_of, rows = await load_valuations(holdings, fetch_stocks, fetch_funds)
+    realized = await realized_by_holding(holdings)
+    for row in rows:
+        row["realized_profit"] = realized.get(row["id"])
     return {"as_of": as_of, "holdings": rows, "summary": summarize_valuations(rows)}
 
 

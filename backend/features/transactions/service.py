@@ -8,9 +8,10 @@ from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from models import Holding, Transaction
+from database import workspace_id
+from models import Holding, TradeLedgerEvent, Transaction
 from features.portfolio import repository as portfolio_repository
-from features.transactions import repository
+from features.transactions import ledger, repository
 from shared.assets.codes import normalize_asset_code
 from shared.assets.persistence import is_asset_conflict, lock_asset, require_code
 from features.transactions.rules import TradeAction, TransactionCreate
@@ -54,8 +55,8 @@ def _sell_quantity(body: TransactionCreate):
     return quantity
 
 
-def _lock_holding(body: TransactionCreate, db: Session):
-    norm = body.code
+def _lock_holding(body: TransactionCreate, db: Session, *, code=None):
+    norm = code or body.code
     lock_asset(db, body.type, norm)
     aliases = {norm.lower()}
     if body.type == "fund":
@@ -117,15 +118,17 @@ def _transaction_fields(body):
 
 def _check_or_sync_trade(db, body):
     if body.sync_portfolio:
-        _sync_to_portfolio(body, db)
-    elif body.action == TradeAction.SELL and body.date == _market_today():
+        return _sync_to_portfolio(body, db)
+    if body.action == TradeAction.SELL and body.date == _market_today():
         _remaining_after_sell(body, _lock_holding(body, db), _sell_quantity(body))
 
 
 def _write_new_trade(db, body):
-    _check_or_sync_trade(db, body)
+    application = _check_or_sync_trade(db, body)
     row = repository.add_trade(db, _transaction_fields(body), int(body.sync_portfolio))
-    return trade_result(row)
+    if application is not None:
+        ledger.record_application(db, row, *application)
+    return trade_result(row, tracked=application is not None)
 
 
 def create_transaction(db: Session, body: TransactionCreate, request_id):
@@ -149,12 +152,14 @@ def edit_transaction(db: Session, tid: int, body: TransactionCreate, request_id)
     def apply():
         row = repository.lock_transaction(db, tid)
         _require_unsynced(row)
-        _check_or_sync_trade(db, body)
+        application = _check_or_sync_trade(db, body)
         for field, value in _transaction_fields(body).items():
             setattr(row, field, value)
         row.sync_portfolio = int(body.sync_portfolio)
+        if application is not None:
+            ledger.record_application(db, row, *application)
         repository.flush(db)
-        return trade_result(row)
+        return trade_result(row, tracked=application is not None)
 
     return _execute(db, request_id, {"operation": "edit", "transaction_id": tid,
                                     "trade": body.model_dump(mode="json")}, apply)
@@ -204,55 +209,62 @@ def sync_transaction(db: Session, tid: int, request_id):
             body = _normalize(TransactionCreate.model_validate(transaction, from_attributes=True))
         except ValidationError:
             raise ApplicationError(422, "旧流水含无效的交易类型或数值，请核对并编辑后重试。") from None
-        _sync_to_portfolio(body, db)
+        application = _sync_to_portfolio(body, db)
         transaction.code = body.code
         if body.type == "stock" and body.action == TradeAction.SELL:
             transaction.shares = float(_sell_quantity(body))
         transaction.sync_portfolio = 1
+        ledger.record_application(db, transaction, *application)
         return {"ok": True}
 
     return _execute(db, request_id, {"operation": "sync", "transaction_id": tid}, apply)
 
 
 def _sync_to_portfolio(body: TransactionCreate, db: Session):
-    norm_code = body.code
-    if body.action == TradeAction.SELL:
-        quantity = _sell_quantity(body)
-        if body.date != _market_today():
-            raise ApplicationError(409, "卖出同步仅支持北京时间当日交易。历史持仓无法核验，可仅记录流水。")
-        holding = _lock_holding(body, db)
-        remaining = _remaining_after_sell(body, holding, quantity)
-        holding.code = norm_code
-        if body.type == "fund":
-            holding.holding_amount = remaining
-            if remaining == 0:
-                holding.yield_rate = 0.0
-        else:
-            holding.shares = remaining
-        return
-
+    if body.action == TradeAction.SELL and body.date != _market_today():
+        raise ApplicationError(409, "卖出同步仅支持北京时间当日交易。历史持仓无法核验，可仅记录流水。")
     holding = _lock_holding(body, db)
-    if body.action == TradeAction.DIVIDEND and not holding:
-        raise ApplicationError(409, "该标的没有持仓，无法同步分红。")
-    if holding:
-        holding.code = norm_code
-
-    fee = float(body.fee or 0.0)
-    amt = float(body.amount or 0.0)
-    if body.type == "fund" and body.action == TradeAction.BUY and amt <= 0:
-        raise ApplicationError(422, "买入金额必须大于 0。")
-
-    if holding is None and body.action == TradeAction.BUY:
-        candidate = Holding(type=body.type, code=norm_code)
+    before = ledger.snapshot(holding)
+    result, realized = _apply_trade(body, holding)
+    if holding is None:
         try:
-            portfolio_repository.insert_candidate(db, candidate)
-            holding = candidate
-        except IntegrityError as exc:
-            if not is_asset_conflict(exc, "holdings"):
+            portfolio_repository.insert_candidate(db, result)
+        except IntegrityError as error:
+            if not is_asset_conflict(error, "holdings"):
                 raise
             holding = _lock_holding(body, db)
             if holding is None:
                 raise
+            before = ledger.snapshot(holding)
+            result, realized = _apply_trade(body, holding)
+    return before, ledger.snapshot(result), realized
+
+
+def _apply_trade(body, holding):
+    if body.action == TradeAction.SELL:
+        quantity = _sell_quantity(body)
+        remaining = _remaining_after_sell(body, holding, quantity)
+        fee = _number(body.fee)
+        if body.type == "fund":
+            rate = Decimal(1) + _number(holding.yield_rate) / 100
+            cost = quantity / rate if rate > Decimal("0.0001") else quantity
+            realized = _rounded(quantity - fee - cost, MONEY_UNIT)
+            holding.holding_amount = remaining
+            if remaining == 0:
+                holding.yield_rate = 0.0
+        else:
+            realized = _rounded(quantity * (_number(body.price) - _number(holding.cost_price)) - fee, MONEY_UNIT)
+            holding.shares = remaining
+        holding.code = body.code
+        return holding, realized
+
+    if holding is None:
+        if body.action == TradeAction.DIVIDEND:
+            raise ApplicationError(409, "该标的没有持仓，无法同步分红。")
+        holding = Holding(type=body.type, code=body.code)
+    holding.code = body.code
+    fee = float(body.fee or 0.0)
+    amt = float(body.amount or 0.0)
 
     if body.type == "fund":
         if body.action == TradeAction.BUY:
@@ -299,8 +311,93 @@ def _sync_to_portfolio(body: TransactionCreate, db: Session):
                 per_share_div = max(0.0, amt - fee) / cur_shares
                 holding.cost_price = round(max(0.0, float(holding.cost_price or 0.0) - per_share_div), 4)
 
+    return holding, Decimal(0)
 
-def trade_result(t: Transaction) -> dict:
+
+def reverse_transaction(db, tid, reason, request_id):
+    def apply():
+        target = db.get(Transaction, tid)
+        if target is None:
+            raise ApplicationError(404, "记录不存在")
+        if not target.sync_portfolio:
+            raise ApplicationError(409, "只有已同步流水可以撤销。")
+        code = require_code(target.type, target.code)
+        holding = _lock_holding(target, db, code=code)
+        if repository.reversal(db, tid):
+            raise ApplicationError(409, "该流水已撤销。", code="TRADE_ALREADY_REVERSED")
+        latest = ledger.latest(db, target.type, code)
+        if latest is None or latest.after != ledger.snapshot(holding):
+            raise ApplicationError(409, "持仓缺少可核对的重算基线，或自最近同步后被更改。", code="TRADE_REPLAY_UNVERIFIED")
+        events = repository.segment_applications(db, latest.segment)
+        if tid not in {event.transaction_id for event, _trade in events}:
+            # Previously reversed applications are excluded; the target is still expected to be active.
+            raise ApplicationError(409, "该流水不在当前可重算的交易范围内。", code="TRADE_REPLAY_UNVERIFIED")
+
+        opening = repository.segment_baseline(db, latest.segment)
+        baseline = opening.before
+        projected = Holding(type=target.type, code=code) if baseline is not None else None
+        if projected is not None:
+            ledger.restore(projected, baseline)
+        realized = Decimal(opening.audit["opening_realized_profit"])
+        replay = []
+        for event, trade in events:
+            if event.transaction_id == tid:
+                continue
+            try:
+                body = _normalize(TransactionCreate.model_validate(trade, from_attributes=True))
+                projected, profit = _apply_trade(body, projected)
+            except (ApplicationError, ValidationError) as error:
+                detail = error.detail if isinstance(error, ApplicationError) else "流水字段不合法。"
+                raise ApplicationError(409, f"撤销后流水 #{trade.id}（{trade.date}）无法重放：{detail}",
+                                       code="TRADE_REPLAY_CONFLICT") from error
+            realized += profit
+            replay.append({"transaction_id": trade.id, "realized_profit": str(profit)})
+
+        invalidated = portfolio_repository.invalidate_yield_evidence(db, holding)
+        if projected is None:
+            if holding is not None:
+                db.delete(holding)
+            after = None
+        else:
+            if holding is None:
+                holding = portfolio_repository.add(db, {"type": target.type, "code": code})
+            holding.code = code
+            ledger.restore(holding, ledger.snapshot(projected))
+            db.flush()
+            after = ledger.snapshot(holding)
+        reversal = TradeLedgerEvent(
+            transaction_id=tid, operation="reverse", type=target.type, code=code,
+            segment=latest.segment, before=latest.after, after=after, realized_profit=str(realized),
+            actor=workspace_id.get() or "local-owner", reason=reason, request_id=str(request_id),
+            created_at=datetime.now(timezone.utc),
+            audit={"baseline": baseline, "previous_realized_profit": latest.realized_profit,
+                   "replayed": replay, "invalidated_yield_evidence": invalidated},
+        )
+        repository.add_reversal(db, reversal)
+        return reversal_result(reversal) | {"holding": after, "realized_profit": str(realized)}
+
+    return _execute(db, request_id, {"operation": "reverse", "transaction_id": tid, "reason": reason}, apply)
+
+
+def reversal_result(event):
+    timestamp = event.created_at
+    if timestamp.tzinfo is None:
+        timestamp = timestamp.replace(tzinfo=timezone.utc)
+    return {
+        "id": event.id, "transaction_id": event.transaction_id, "reason": event.reason,
+        "request_id": event.request_id, "created_at": timestamp.isoformat(),
+    }
+
+
+def read_reversal(db, tid):
+    event = repository.reversal(db, tid)
+    if event is None:
+        raise ApplicationError(404, "撤销记录不存在。")
+    return reversal_result(event) | {"actor": event.actor, "before": event.before, "after": event.after,
+                                     "realized_profit": event.realized_profit, "audit": event.audit}
+
+
+def trade_result(t: Transaction, *, tracked=False, reversal=None) -> dict:
     return {
         "id": t.id,
         "type": t.type,
@@ -314,5 +411,7 @@ def trade_result(t: Transaction) -> dict:
         "date": str(t.date),
         "notes": t.notes,
         "sync_portfolio": bool(t.sync_portfolio),
+        "can_reverse": tracked and reversal is None,
+        **({"reversal": reversal_result(reversal)} if reversal else {}),
         "created_at": str(t.created_at),
     }

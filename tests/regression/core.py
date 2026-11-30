@@ -21,7 +21,7 @@ os.environ.update(DATABASE_URL=os.environ.get("CORE_REGRESSION_DATABASE_URL") or
 from database import SessionLocal, engine, init_db  # noqa: E402
 from main import app  # noqa: E402
 from features.transactions.service import ACCOUNT_ID, _market_today, _sync_to_portfolio  # noqa: E402
-from models import FundPeriod, Holding, StockDay, StrategyPreset, Transaction, TransactionRequest, WatchItem  # noqa: E402
+from models import FundPeriod, Holding, StockDay, StrategyPreset, TradeLedgerEvent, Transaction, TransactionRequest, WatchItem  # noqa: E402
 from shared.assets.codes import normalize_fund_code, normalize_stock_code  # noqa: E402
 from features.portfolio.valuation import CHINA_TIME, summarize_valuations  # noqa: E402
 from features.market.analysis import analyze_fund, analyze_stock  # noqa: E402
@@ -48,7 +48,7 @@ class Core(unittest.TestCase):
 
     def setUp(self):
         with SessionLocal() as db:
-            for table in (TransactionRequest, FundPeriod, StockDay, Holding, WatchItem, StrategyPreset, Transaction):
+            for table in (TradeLedgerEvent, TransactionRequest, FundPeriod, StockDay, Holding, WatchItem, StrategyPreset, Transaction):
                 db.query(table).delete()
             db.commit()
 
@@ -361,6 +361,129 @@ class Core(unittest.TestCase):
         self.assertEqual(self.call("POST", f"{path}/bulk-delete",
                                    json={"ids": [draft["id"], draft["id"]]}), {"deleted": 1})
         self.assertEqual(len(self.call("GET", path)), 2)
+
+    def test_reversal_restores_holdings_audits_and_invalidates_day_evidence(self):
+        path = "/api/transactions"
+        first = self.call("POST", path, json=self.sale(action="buy", shares=100))
+        second = self.call("POST", path, json=self.sale(action="buy", shares=100, price=20))
+        holding = self.holding("sh600036")
+        self.call("PUT", f"/api/portfolio/{holding['id']}/stock-day", json={
+            "opening_shares": 0, "trade_date": _market_today().isoformat(), "confirmed": True,
+        })
+        self.assertEqual(self.holding("sh600036")["day_profit"], -600)
+        url = f"{path}/{second['id']}/reversal"
+        self.call("POST", url, 422, json={"reason": "   "})
+        self.call("POST", url, 422, json={"reason": "更正"}, headers={"Idempotency-Key": "invalid"})
+        headers = {"Idempotency-Key": str(uuid4())}
+        reason = {"reason": "重复录入"}
+        receipt = self.call("POST", url, json=reason, headers=headers)
+        self.assertEqual(self.call("POST", url, json=reason, headers=headers), receipt)
+        self.call("POST", url, 409, json={"reason": "更正"}, headers=headers)
+        self.assertEqual(self.call("POST", url, 409, json=reason)["code"], "TRADE_ALREADY_REVERSED")
+        audit = self.call("GET", url)
+        self.assertEqual((audit["actor"], audit["reason"], audit["request_id"]),
+                         ("local-owner", reason["reason"], headers["Idempotency-Key"]))
+        self.assertEqual((audit["before"]["shares"], audit["after"]["shares"]), (200, 100))
+        self.assertEqual(len(audit["audit"]["invalidated_yield_evidence"]), 1)
+        self.assertEqual(audit["audit"]["replayed"], [{"transaction_id": first["id"], "realized_profit": "0"}])
+        holding = self.holding("sh600036")
+        self.assertEqual((holding["shares"], holding["cost_price"], holding["realized_profit"]), (100, 10, 0))
+        self.assertIsNone(holding["day_profit"])
+        self.call("PUT", f"/api/portfolio/{holding['id']}/stock-day", json={
+            "opening_shares": 0, "trade_date": _market_today().isoformat(), "confirmed": True,
+        })
+        self.assertEqual(self.holding("sh600036")["day_profit"], 200)
+        rows = self.call("GET", path)
+        self.assertEqual(rows[1], first)
+        self.assertFalse(rows[0]["can_reverse"])
+        self.assertEqual(rows[0]["reversal"]["id"], receipt["id"])
+        self.assertEqual({key: rows[0][key] for key in second if key != "can_reverse"},
+                         {key: second[key] for key in second if key != "can_reverse"})
+        self.call("DELETE", f"{path}/{second['id']}", 409)
+
+    def test_reversal_replays_later_sell_and_reports_conflicting_trade(self):
+        path = "/api/transactions"
+        yesterday = (_market_today() - timedelta(days=1)).isoformat()
+        first = self.call("POST", path, json=self.sale(action="buy", shares=100, date=yesterday))
+        second = self.call("POST", path, json=self.sale(action="buy", shares=50, price=20))
+        sold = self.call("POST", path, json=self.sale(price=30, shares=70, fee=2))
+        previous = self.holding("sh600036")
+        self.assertEqual(previous["realized_profit"], 1164.67)
+        conflict = self.call("POST", f"{path}/{first['id']}/reversal", 409, json={"reason": "冲突"})
+        self.assertEqual(conflict["code"], "TRADE_REPLAY_CONFLICT")
+        self.assertIn(f"#{sold['id']}", conflict["detail"])
+        self.assertEqual(self.holding("sh600036"), previous)
+        self.call("GET", f"{path}/{first['id']}/reversal", 404)
+        self.call("POST", f"{path}/{second['id']}/reversal", json={"reason": "重算"})
+        current = self.holding("sh600036")
+        self.assertEqual((current["shares"], current["cost_price"], current["realized_profit"]), (30, 10, 1398))
+
+    def test_reversal_concurrent_requests_and_audit_failure_rollback(self):
+        path = "/api/transactions"
+        trade = self.call("POST", path, json=self.sale(action="buy", shares=20))
+        url = f"{path}/{trade['id']}/reversal"
+        reason = {"reason": "撤销重复建仓"}
+        headers = {"Idempotency-Key": str(uuid4())}
+
+        holding = self.holding("sh600036")
+        self.call("PUT", f"/api/portfolio/{holding['id']}/stock-day", json={
+            "opening_shares": 0, "trade_date": _market_today().isoformat(), "confirmed": True,
+        })
+        baseline = self.holding("sh600036")
+        self.assertEqual(baseline["day_profit"], 40)
+
+        def broken_audit(db, event):
+            db.add(event)
+            db.flush()
+            raise RuntimeError("audit write failed")
+
+        with patch("features.transactions.repository.add_reversal", side_effect=broken_audit):
+            self.call("POST", url, 500, json=reason, headers=headers)
+        self.call("GET", url, 404)
+        self.assertEqual(self.holding("sh600036"), baseline)
+        responses = self.concurrent_calls("POST",
+            (url, {"json": reason, "headers": headers}),
+            (url, {"json": reason, "headers": headers}),
+            (url, {"json": reason, "headers": {"Idempotency-Key": str(uuid4())}}),
+        )
+        successful = [r.json() for r in responses if r.status_code == 200]
+        self.assertTrue(successful)
+        self.assertTrue(all(r == successful[0] for r in successful))
+        self.assertTrue(all(r.status_code in (200, 409) for r in responses))
+        self.assertEqual(len({r.json()["id"] for r in responses if r.status_code == 200}), 1)
+        self.assertEqual(self.call("GET", "/api/portfolio")["holdings"], [])
+        self.assertEqual(len(self.call("GET", path)), 1)
+        with SessionLocal() as db:
+            self.assertEqual(db.query(TradeLedgerEvent).filter_by(operation="reverse").count(), 1)
+
+    def test_reversal_and_concurrent_sale_are_serialized_per_asset(self):
+        path = "/api/transactions"
+        buy = self.call("POST", path, json=self.sale(action="buy", shares=100))
+        url = f"{path}/{buy['id']}/reversal"
+        reversal, sale = self.concurrent_calls("POST",
+            (url, {"json": {"reason": "并发撤销"}}),
+            (path, {"json": self.sale(shares=70)}),
+        )
+        self.assertEqual(sorted([reversal.status_code, sale.status_code]), [200, 409])
+        if sale.status_code == 200:
+            self.assertEqual(reversal.json()["code"], "TRADE_REPLAY_CONFLICT")
+            self.assertEqual(self.holding("sh600036")["shares"], 30)
+        else:
+            self.assertEqual(self.call("GET", "/api/portfolio")["holdings"], [])
+
+    def test_reversal_funds_and_unverified_baselines(self):
+        path = "/api/transactions"
+        purchase = self.sale(type="fund", code="000001", action="buy", amount=100)
+        first = self.call("POST", path, json=purchase)
+        second = self.call("POST", path, json={**purchase, "amount": 50})
+        self.call("POST", path, json={**purchase, "action": "sell", "amount": 30})
+        self.call("POST", f"{path}/{second['id']}/reversal", json={"reason": "申购重复"})
+        holding = self.holding("000001")
+        self.assertEqual((holding["holding_amount"], holding["realized_profit"]), (70, 0))
+        self.call("PUT", f"/api/portfolio/{holding['id']}", json={"holding_amount": 75})
+        error = self.call("POST", f"{path}/{first['id']}/reversal", 409, json={"reason": "手工调整后尝试"})
+        self.assertEqual(error["code"], "TRADE_REPLAY_UNVERIFIED")
+        self.assertEqual(self.holding("000001")["holding_amount"], 75)
 
     def test_concurrent_sync_and_delete_choose_one_consistent_result(self):
         path = "/api/transactions"

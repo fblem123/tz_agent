@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Float, Date, DateTime, JSON, Text, CheckConstraint, UniqueConstraint, ForeignKey
+from sqlalchemy import Column, Integer, String, Float, Index, Date, DateTime, JSON, Text, CheckConstraint, UniqueConstraint, ForeignKey
 from sqlalchemy.sql import func
 from database import Base
 from shared.assets.types import ASSET_TYPE_VALUES
@@ -113,6 +113,31 @@ class TransactionRequest(Base):
     request_id = Column(String(36), primary_key=True)
     fingerprint = Column(String(64), nullable=False)
     response = Column(JSON, nullable=True)
+
+
+class TradeLedgerEvent(Base):
+    __tablename__ = "trade_ledger_events"
+    __table_args__ = (
+        UniqueConstraint("transaction_id", "operation"),
+        CheckConstraint("operation IN ('apply', 'reverse')", name="ck_trade_ledger_operation"),
+        Index("ix_trade_ledger_asset", "type", "code", "id"),
+        Index("ix_trade_ledger_segment", "segment", "id"),
+    )
+
+    id = Column(Integer, primary_key=True)
+    transaction_id = Column(Integer, nullable=False)
+    operation = Column(String(10), nullable=False)
+    type = Column(String(10), nullable=False)
+    code = Column(String(20), nullable=False)
+    segment = Column(String(36), nullable=False)
+    before = Column(JSON, nullable=False)
+    after = Column(JSON, nullable=False)
+    realized_profit = Column(String(80), nullable=False)
+    actor = Column(String(80))
+    reason = Column(String(500))
+    request_id = Column(String(36), unique=True)
+    audit = Column(JSON)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
 class AssistantTurn(Base):

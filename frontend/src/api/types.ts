@@ -54,6 +54,7 @@ export interface HoldingRecord extends HoldingInput {
 }
 
 export interface Holding extends HoldingRecord {
+  realized_profit?: number | null
   market: Quote
   valuation_status?: 'available' | 'missing' | 'unsupported_type'
   current_value?: Amount
@@ -113,9 +114,28 @@ export interface TransactionInput extends AssetInput {
   sync_portfolio?: boolean
 }
 
+export interface TransactionReversal {
+  id: number
+  transaction_id: number
+  reason: string
+  request_id: string
+  created_at: string
+}
+
+export interface TransactionReversalAudit extends TransactionReversal {
+  actor: string
+  realized_profit: string
+  audit: {
+    replayed: { transaction_id: number; realized_profit: string }[]
+    invalidated_yield_evidence: unknown[]
+  }
+}
+
 export interface Transaction extends TransactionInput {
   id: number
   created_at: string
+  can_reverse?: boolean
+  reversal?: TransactionReversal
 }
 
 export interface TransactionFilters {

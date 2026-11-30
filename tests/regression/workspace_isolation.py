@@ -79,6 +79,15 @@ with TestClient(app, base_url=BASE) as alice, patch("features.portfolio.service.
     checked(bob.delete(f"/api/strategy/presets/{preset['id']}"), 404)
     checked(bob.delete(f"/api/transactions/{first['id']}"), 404)
     checked(bob.post("/api/transactions/bulk-delete", json={"ids": [first["id"]]}), 404)
+    applied = checked(alice.post("/api/transactions", headers={"Idempotency-Key": str(uuid4())},
+                                 json={**trade, "sync_portfolio": True}))
+    reversal_url = f"/api/transactions/{applied['id']}/reversal"
+    reversal_body = {"reason": "测试撤销"}
+    checked(bob.post(reversal_url, headers={"Idempotency-Key": str(uuid4())}, json=reversal_body), 404)
+    checked(alice.post(reversal_url, headers={"Idempotency-Key": str(uuid4())}, json=reversal_body))
+    assert checked(alice.get(reversal_url))["actor"] == alice.cookies["tz_workspace_session"].split(".")[0]
+    checked(bob.get(reversal_url), 404)
+    assert checked(alice.get("/api/portfolio"))["holdings"][0]["shares"] == 5
     assert "ALICE_ONLY" in ask(alice) and "ALICE_ONLY" not in ask(bob)
     history = "/api/assistant/conversations"
     thread = str(uuid4())

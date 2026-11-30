@@ -2,7 +2,7 @@ import axios from 'axios'
 import type {
   AssetInput, AssetSearchResult, AssetType, DailyRecommendations, FundAnalysis, FundPeriodInput, HoldingInput, HoldingRecord,
   KnowledgeDocument, KnowledgeDocumentInput, KnowledgeDocumentSummary, MarketIndex, Portfolio, Quote, ScreenQuery, ScreenResult, StockAnalysis, StrategyAlgorithms, StrategyPreset,
-  Transaction, TransactionFilters, TransactionInput, WatchItem, WatchRecord,
+  Transaction, TransactionFilters, TransactionInput, TransactionReversal, TransactionReversalAudit, WatchItem, WatchRecord,
 } from './types'
 
 const api = axios.create({
@@ -75,6 +75,9 @@ export const txApi = {
     api.post<{ transactions: Transaction[] }>('/transactions/import', { transactions },
       { headers: { 'Idempotency-Key': requestId } }),
   remove: (id: number) => api.delete<{ ok: boolean }>(`/transactions/${id}`),
+  reverse: (id: number, reason: string, requestId: string) =>
+    api.post<TransactionReversal>(`/transactions/${id}/reversal`, { reason }, { headers: { 'Idempotency-Key': requestId } }),
+  reversalAudit: (id: number) => api.get<TransactionReversalAudit>(`/transactions/${id}/reversal`),
   sync: (id: number, requestId: string) =>
     api.post<{ ok: boolean }>(`/transactions/${id}/sync`, undefined, { headers: { 'Idempotency-Key': requestId } }),
 }
