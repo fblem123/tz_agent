@@ -277,7 +277,7 @@ class Acceptance(unittest.TestCase):
             target_row.get_by_role("button", name="撤销交易", exact=True).click()
             reversal = page.get_by_role("dialog", name="撤销交易")
             reversal.get_by_label("撤销原因").fill("验收重复买入")
-            reversal_path = f"**/api/transactions/{second_id}/reversal"
+            reversal_path = f"**/api/transactions/{second_id}/reversal**"
             held_reversal = []
             page.route(reversal_path, lambda route: held_reversal.append(route))
             reversal.get_by_role("button", name="确认撤销").click()
