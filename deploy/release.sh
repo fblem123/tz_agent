@@ -27,16 +27,43 @@ shopt -s nullglob
 completed=("$release_root"/*/active)
 shopt -u nullglob
 image_version="v$((${#completed[@]} + 1))"
-api_image="tzagent-api:$image_version"
+revision=$(git rev-parse --verify HEAD)
+api_image=${TZAGENT_API_IMAGE:-"tzagent-api:$image_version"}
+api_image_owned=0
 web_image="tzagent-web:$image_version"
-for image in "$api_image" "$web_image"; do
+for image in "$web_image"; do
   if docker image inspect "$image" >/dev/null 2>&1; then
     echo "Release image already exists: $image" >&2
     exit 1
   fi
 done
+if [[ -n ${TZAGENT_API_IMAGE:-} ]]; then
+  if [[ -z ${TZAGENT_API_IMAGE_DIGEST:-} ]]; then
+    echo "Set TZAGENT_API_IMAGE_DIGEST when selecting a pinned API image." >&2
+    exit 1
+  fi
+  if ! docker image inspect "$api_image" >/dev/null 2>&1; then
+    echo "Pinned API image is not present locally: $api_image" >&2
+    exit 1
+  fi
+  api_image_id=$(docker image inspect "$api_image" --format '{{.Id}}')
+  if [[ $api_image_id != "$TZAGENT_API_IMAGE_DIGEST" ]]; then
+    echo "Pinned API image digest does not match $TZAGENT_API_IMAGE_DIGEST." >&2
+    exit 1
+  fi
+  api_revision=$(docker image inspect "$api_image" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')
+  if [[ $api_revision != "$revision" ]]; then
+    echo "Pinned API image revision does not match source revision $revision." >&2
+    exit 1
+  fi
+else
+  if docker image inspect "$api_image" >/dev/null 2>&1; then
+    echo "Release image already exists: $api_image" >&2
+    exit 1
+  fi
+  api_image_owned=1
+fi
 
-revision=$(git rev-parse --verify HEAD)
 id="${revision:0:10}-$(date -u +%Y%m%dT%H%M%SZ)"
 release="$release_root/$id"
 api="tzagent-api-$id"
@@ -59,7 +86,10 @@ cleanup() {
   fi
   if (( ! published )); then
     docker rm -f "$web" "$api" >/dev/null 2>&1 || true
-    docker image rm "$web_image" "$api_image" >/dev/null 2>&1 || true
+    docker image rm "$web_image" >/dev/null 2>&1 || true
+    if (( api_image_owned )); then
+      docker image rm "$api_image" >/dev/null 2>&1 || true
+    fi
   fi
   rm -rf -- "$scratch"
 }
@@ -69,12 +99,19 @@ git archive "$revision" | tar -x -C "$scratch"
 printf '%s\n' "$revision" > "$release/revision"
 cp -p -- "$config" "$release/Caddyfile.before"
 cp "$scratch/deploy/frontend-static.conf" "$release/frontend.conf"
-docker build --label "org.opencontainers.image.revision=$revision" -t "$api_image" "$scratch/backend" >"$release/api-build.log" 2>&1 &
-api_build=$!
+if (( api_image_owned )); then
+  docker build --label "org.opencontainers.image.revision=$revision" -t "$api_image" "$scratch/backend" >"$release/api-build.log" 2>&1 &
+  api_build=$!
+else
+  printf 'Using pinned API image %s\n' "$api_image" >"$release/api-build.log"
+  api_build=
+fi
 docker build --label "org.opencontainers.image.revision=$revision" -t "$web_image" "$scratch/frontend" >"$release/web-build.log" 2>&1 &
 web_build=$!
 build_failed=0
-wait "$api_build" || build_failed=1
+if [[ -n $api_build ]]; then
+  wait "$api_build" || build_failed=1
+fi
 wait "$web_build" || build_failed=1
 if (( build_failed )); then
   echo "Build failed. See $release/{api,web}-build.log." >&2
