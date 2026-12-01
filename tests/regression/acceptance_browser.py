@@ -1,5 +1,6 @@
 """Browser acceptance against the real private workspace API and PostgreSQL."""
 import re
+import json
 import unittest
 from datetime import date, timedelta
 from pathlib import Path
@@ -10,6 +11,7 @@ from playwright.sync_api import expect, sync_playwright
 BASE = "https://web"
 PASSWORD = "Test8./x"
 SYMBOL = "验收银行"
+MARKET_RECORDS = json.loads(Path("/fixture/market-seed.json").read_text(encoding="utf-8"))
 SUBMIT = re.compile(r"确\s*定")
 SIGN_IN = re.compile(r"^登\s*录$")
 
@@ -69,16 +71,20 @@ class Acceptance(unittest.TestCase):
             def equity():
                 summary = read("/api/portfolio")["summary"]
                 self.assertEqual((summary["total_assets"], summary["total_cost"], summary["total_profit"],
-                                  summary["today_profit"]), (1200, 1002, 198, 198))
+                                  summary["today_profit"]), (1200, 1202, -2, -2))
+                stock = holding("sh600036")
+                self.assertEqual(stock["market"]["record_id"], MARKET_RECORDS["sh600036"])
 
             def open_trade():
                 page.get_by_role("button", name="记一笔", exact=False).first.click()
                 return page.get_by_role("dialog", name="快捷交易 / 建仓入账")
 
-            def fill_stock(dialog, shares, price):
+            def fill_stock(dialog, shares):
                 dialog.get_by_role("combobox").last.fill("600036")
                 page.locator(".ant-select-dropdown:visible").get_by_text(SYMBOL, exact=True).click()
-                dialog.locator('input[id$="price"]').fill(str(price))
+                price_input = dialog.locator('input[id$="price"]')
+                expect(price_input).to_have_value("12.0000")
+                page.wait_for_load_state("networkidle")
                 dialog.locator('input[id$="shares"]').fill(str(shares))
 
             self.register(page, email)
@@ -88,7 +94,7 @@ class Acceptance(unittest.TestCase):
 
             page.goto(BASE + "/transactions")
             dialog = open_trade()
-            fill_stock(dialog, 100, 10)
+            fill_stock(dialog, 100)
             dialog.locator('input[id$="fee"]').fill("2")
             submit = dialog.get_by_role("button", name=SUBMIT)
             held = []
@@ -101,6 +107,7 @@ class Acceptance(unittest.TestCase):
             original = held[0].fetch()
             self.assertEqual(original.status, 200)
             committed = original.json()
+            self.assertEqual(committed["price"], 12, committed)
             held[0].abort("timedout")
             warning = dialog.get_by_text("尚未确认提交结果，请勿重复创建，可原样重试")
             expect(warning).to_be_visible()
@@ -134,11 +141,11 @@ class Acceptance(unittest.TestCase):
             page.goto(BASE + "/portfolio")
             expect(page.get_by_text(SYMBOL, exact=True)).to_be_visible()
             expect(page.get_by_text("持有累计盈亏", exact=True)).to_be_visible()
-            expect(page.get_by_text("+¥198.00", exact=True).first).to_be_visible()
+            expect(page.get_by_text("-¥2.00", exact=True).first).to_be_visible()
 
             page.goto(BASE + "/transactions")
             dialog = open_trade()
-            fill_stock(dialog, 5, 9)
+            fill_stock(dialog, 5)
             dialog.get_by_role("switch").click()
             dialog.get_by_role("button", name=SUBMIT).click()
             expect(dialog).not_to_be_visible()
@@ -159,7 +166,7 @@ class Acceptance(unittest.TestCase):
             equity()
 
             dialog = open_trade()
-            fill_stock(dialog, 100, 10)
+            fill_stock(dialog, 100)
             dialog.get_by_role("button", name=SUBMIT).click()
             expect(dialog).not_to_be_visible()
             protected = page.get_by_role("row").filter(has_text="已联动")
@@ -242,6 +249,8 @@ class Acceptance(unittest.TestCase):
                 self.assertEqual(portfolio["summary"]["today_profit"], 300)
                 expect(mixed.get_by_text("+¥300.00", exact=True)).to_be_visible()
                 self.assertEqual([by_code[code]["day_profit"] for code in fund_names], [10, 10])
+                self.assertEqual(by_code["000001"]["market"]["record_id"], MARKET_RECORDS["000001"])
+                self.assertEqual(by_code["000002"]["market"]["record_id"], MARKET_RECORDS["000002"])
                 groups = portfolio["summary"]["fund_daily_by_date"]
                 self.assertEqual(groups, [
                     {"nav_date": today.isoformat(), "profit": 10, "missing_count": 1, "incomplete": True},
@@ -290,7 +299,7 @@ class Acceptance(unittest.TestCase):
             audit_dialog.get_by_role("button", name=re.compile("close", re.I)).click()
             replayed_holding = holding("sh600036")
             self.assertEqual((replayed_holding["shares"], replayed_holding["cost_price"],
-                              replayed_holding["realized_profit"]), (100, 10.02, 0))
+                              replayed_holding["realized_profit"]), (100, 12.02, 0))
             self.assertIsNone(replayed_holding["day_profit"])
             final_entries = read("/api/transactions")
             page.reload()

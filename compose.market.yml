@@ -1,49 +1,78 @@
 name: tzagent-market
+x-market-env: &market-env
+  PYTHONPATH: /app:/app/backend
+  TZAGENT_POSTGRES_HOST: ${MARKET_POSTGRES_HOST:-postgres}
+  TZAGENT_MARKET_POSTGRES_PASSWORD_FILE: /run/secrets/market_postgres_password
+  MARKET_DATABASE_SCHEMA: market
+  MARKET_REDIS_URL: redis://market-cache:6379/0
+  MARKET_COORDINATION_REDIS_URL: redis://market-queue:6379/0
+  CELERY_BROKER_URL: redis://market-queue:6379/1
+  MARKET_STOCK_REFRESH_SECONDS: ${MARKET_STOCK_REFRESH_SECONDS:-60}
 services:
-  market:
-    build:
-      context: ./backend
-      dockerfile: market_service/Dockerfile
+  market-service:
+    image: ${MARKET_SERVICE_IMAGE:?Set immutable market service image}
     environment:
-      MARKET_DATABASE_URL: postgresql+psycopg://market:${MARKET_DB_PASSWORD:?Set MARKET_DB_PASSWORD}@market-db/market
-      MARKET_REDIS_URL: redis://market-redis:6379/0
-      MARKET_POLL_SECONDS: "${MARKET_POLL_SECONDS:-30}"
-      MARKET_STOCK_CODES: "${MARKET_STOCK_CODES:-}"
-      MARKET_FUND_CODES: "${MARKET_FUND_CODES:-}"
+      <<: *market-env
+      MARKET_INTERNAL_TOKEN_FILE: /run/secrets/market_internal_token
+    secrets:
+      - market_postgres_password
+      - market_internal_token
     networks: [market-data, market-api]
     depends_on:
-      market-db:
+      market-cache:
         condition: service_healthy
-      market-redis:
+      market-queue:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8100/ready', timeout=2).close()"]
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8100/health', timeout=2).close()"]
       interval: 15s
       timeout: 4s
       retries: 3
     restart: unless-stopped
 
-  market-db:
-    image: postgres:16-alpine
-    environment:
-      POSTGRES_USER: market
-      POSTGRES_DB: market
-      POSTGRES_PASSWORD: "${MARKET_DB_PASSWORD:?Set MARKET_DB_PASSWORD}"
-    volumes:
-      - market_data:/var/lib/postgresql/data
+  market-worker:
+    image: ${MARKET_SERVICE_IMAGE:?Set immutable market service image}
+    command: ["celery", "-A", "market_service.celery_app:app", "worker", "--loglevel=INFO", "--concurrency=1"]
+    environment: *market-env
+    secrets:
+      - market_postgres_password
+    networks: [market-data, market-api]
+    depends_on:
+      market-service:
+        condition: service_healthy
+    restart: unless-stopped
+
+  market-beat:
+    image: ${MARKET_SERVICE_IMAGE:?Set immutable market service image}
+    command: ["celery", "-A", "market_service.celery_app:app", "beat", "--scheduler=redbeat.RedBeatScheduler", "--loglevel=INFO"]
+    environment: *market-env
+    secrets:
+      - market_postgres_password
+    networks: [market-data, market-api]
+    depends_on:
+      market-queue:
+        condition: service_healthy
+      market-worker:
+        condition: service_started
+    restart: unless-stopped
+
+  market-cache:
+    image: ${REDIS_IMAGE:-redis:7-alpine}
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "24mb", "--maxmemory-policy", "allkeys-lru"]
     networks: [market-data]
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "market", "-d", "market"]
+      test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 3s
       retries: 8
     restart: unless-stopped
 
-  market-redis:
-    image: redis:7-alpine
+  market-queue:
+    image: ${REDIS_IMAGE:-redis:7-alpine}
+    command: ["redis-server", "--save", "", "--appendonly", "yes", "--maxmemory", "32mb", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - market_queue:/data
     networks: [market-data]
-    tmpfs: [/data]
-    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -55,7 +84,14 @@ networks:
   market-data:
     internal: true
   market-api:
-    name: "${MARKET_API_NETWORK:-tzagent-market-api}"
+    external: true
+    name: ${MARKET_API_NETWORK:-tz_agent_default}
+
+secrets:
+  market_postgres_password:
+    file: ${TZAGENT_MARKET_POSTGRES_PASSWORD_FILE:?Set path to the market database role password file}
+  market_internal_token:
+    file: ${MARKET_INTERNAL_TOKEN_FILE:?Set path to the internal API token file}
 
 volumes:
-  market_data:
+  market_queue:

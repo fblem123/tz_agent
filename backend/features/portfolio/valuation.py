@@ -71,6 +71,11 @@ def value_holding(holding, market, as_of, evidence=None, actions=()):
     value = cost = day_profit = profit = rate = None
     if kind in HANDLERS:
         price_field, time_field, source = QUOTE_FIELDS[kind]
+        market_status = quote.get("quote_status")
+        if market_status in {"stale", "expired", "missing", "invalid", "incomplete", "unavailable", "date_mismatch"}:
+            missing.append("market_status")
+        if kind == AssetType.STOCK and market_status == "unverified":
+            missing.append("market_status")
         if not _number(quote.get(price_field)):
             missing.append(price_field)
         timestamp = quote_timestamp(quote.get(time_field))
@@ -82,6 +87,10 @@ def value_holding(holding, market, as_of, evidence=None, actions=()):
             freshness += timedelta(days=1)
         if not missing:
             quote_status = "stale" if as_of - freshness > QUOTE_MAX_AGE else "available"
+        elif market_status in {"stale", "expired"}:
+            quote_status = "stale"
+        elif market_status == "unverified":
+            quote_status = "unverified"
         value, cost, day_profit, profit, rate = HANDLERS[kind](
             holding, quote if quote_status == "available" else {}, as_of,
         )
