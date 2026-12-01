@@ -72,11 +72,13 @@ with TestClient(app) as client:
     assert stock_value["market"]["record_id"] == quote["record_id"]
 
     funds = {}
+    fund_sources = {}
     for code in ("000001", "000002"):
         funds[code] = request(client, "POST", "/api/portfolio", json={
             "type": "fund", "code": code, "holding_amount": 100, "yield_rate": 0,
         })
         nav = request(client, "GET", f"/api/market/fund/{code}")
+        fund_sources[code] = nav["source"]
         period_end = today if code == "000001" else yesterday
         period_start = yesterday if code == "000001" else two_days_ago
         assert nav["nav_date"] == period_end.isoformat()
@@ -86,6 +88,7 @@ with TestClient(app) as client:
         })
     value = request(client, "GET", "/api/portfolio")
     by_code = {row["code"]: row for row in value["holdings"]}
+    assert {code: by_code[code]["quote_source"] for code in funds} == fund_sources
     assert by_code["000001"]["day_profit"] == 9.09
     assert by_code["000002"]["day_profit"] == 9.09
     groups = value["summary"]["fund_daily_by_date"]

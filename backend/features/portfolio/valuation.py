@@ -9,8 +9,8 @@ from shared.assets.codes import normalize_asset_code
 
 QUOTE_MAX_AGE = timedelta(hours=96)
 CHINA_TIME = timezone(timedelta(hours=8))
-QUOTE_FIELDS = {AssetType.STOCK: ("price", "quote_time", "腾讯股票行情"),
-                AssetType.FUND: ("nav", "nav_date", "腾讯基金净值")}
+QUOTE_FIELDS = {AssetType.STOCK: ("price", "quote_time"),
+                AssetType.FUND: ("nav", "nav_date")}
 
 
 def _number(value, minimum=0):
@@ -70,7 +70,8 @@ def value_holding(holding, market, as_of, evidence=None, actions=()):
     quote_status = "missing"
     value = cost = day_profit = profit = rate = None
     if kind in HANDLERS:
-        price_field, time_field, source = QUOTE_FIELDS[kind]
+        price_field, time_field = QUOTE_FIELDS[kind]
+        source = quote.get("source")
         market_status = quote.get("quote_status")
         if market_status in {"stale", "expired", "missing", "invalid", "incomplete", "unavailable", "date_mismatch"}:
             missing.append("market_status")

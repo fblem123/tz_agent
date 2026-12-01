@@ -416,7 +416,7 @@ class Acceptance(unittest.TestCase):
                     dialog = page.get_by_role("dialog", name=f'基金收益依据 · {target["name"]}')
                     expect(dialog.get_by_text("000002", exact=True)).to_be_visible()
                     expect(dialog.get_by_text(f'{target["fund_previous_nav_date"]} 至 {target["fund_nav_date"]}')).to_be_visible()
-                    expect(dialog.get_by_text("腾讯基金净值")).to_be_visible()
+                    expect(dialog.get_by_text(target["quote_source"], exact=True)).to_be_visible()
                     expect(dialog.get_by_text("基金平台对账记录")).to_be_visible()
                     expect(dialog.get_by_text("缺少有效确认依据")).to_be_visible()
                     amount = dialog.get_by_label("期末金额（元）")
