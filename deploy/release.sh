@@ -155,7 +155,7 @@ import os
 from urllib.request import urlopen
 
 if url := os.getenv("MARKET_SERVICE_URL"):
-    with urlopen(url.rstrip("/") + "/ready", timeout=5) as response:
+    with urlopen(url.rstrip("/") + "/health", timeout=5) as response:
         assert response.status == 200
 PYMARKET
 curl -fsS --max-time 5 "$api_url/openapi.json" >"$scratch/openapi.json"
