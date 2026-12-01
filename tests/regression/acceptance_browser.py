@@ -4,6 +4,7 @@ import json
 import unittest
 from datetime import date, timedelta
 from pathlib import Path
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from playwright.sync_api import expect, sync_playwright
@@ -277,17 +278,28 @@ class Acceptance(unittest.TestCase):
             target_row.get_by_role("button", name="撤销交易", exact=True).click()
             reversal = page.get_by_role("dialog", name="撤销交易")
             reversal.get_by_label("撤销原因").fill("验收重复买入")
-            reversal_path = f"**/api/transactions/{second_id}/reversal**"
             held_reversal = []
-            page.route(reversal_path, lambda route: held_reversal.append(route))
-            reversal.get_by_role("button", name="确认撤销").click()
+
+            def hold_reversal(route):
+                request_path = urlsplit(route.request.url).path.rstrip("/")
+                if route.request.method == "POST" and request_path.endswith(f"/transactions/{second_id}/reversal"):
+                    held_reversal.append(route)
+                else:
+                    route.continue_()
+
+            page.route("**/api/transactions/**", hold_reversal)
+            with page.expect_request(
+                lambda request: request.method == "POST"
+                and urlsplit(request.url).path.rstrip("/").endswith(f"/transactions/{second_id}/reversal")
+            ):
+                reversal.get_by_role("button", name="确认撤销").click()
             expect(reversal.locator(".ant-btn-loading")).to_be_visible()
             self.assertEqual(len(held_reversal), 1)
             response = held_reversal[0].fetch()
             self.assertEqual(response.status, 200)
             held_reversal[0].abort("timedout")
             expect(reversal.get_by_text("尚未确认撤销结果，可原样重试。")).to_be_visible()
-            page.unroute(reversal_path)
+            page.unroute("**/api/transactions/**", hold_reversal)
             with page.expect_request(lambda req: req.method == "POST" and req.url.endswith("/reversal")) as retry:
                 reversal.get_by_role("button", name="原样重试").click()
             self.assertEqual(retry.value.headers["idempotency-key"], held_reversal[0].request.headers["idempotency-key"])
