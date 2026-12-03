@@ -119,6 +119,12 @@ def value_holding(holding, market, as_of, evidence=None, actions=()):
         profit = rate = None
         if kind != AssetType.FUND:
             day_profit = None
+    if kind not in HANDLERS:
+        valuation_status = "unsupported_type"
+    elif value is None:
+        valuation_status = "missing"
+    else:
+        valuation_status = "available"
     return {
         "id": holding.id, "type": kind, "code": code, "name": holding.name or quote.get("name") or code,
         "holding_amount": _number(holding.holding_amount, None), "yield_rate": _number(holding.yield_rate, None),
@@ -130,7 +136,7 @@ def value_holding(holding, market, as_of, evidence=None, actions=()):
         "fund_nav_date": timestamp.isoformat() if kind == AssetType.FUND and timestamp else None,
         "fund_previous_nav_date": period[1].isoformat() if period else None,
         "day_profit": _rounded(day_profit), "total_profit": _rounded(profit), "profit_rate": _rounded(rate),
-        "valuation_status": "available" if value is not None else "unsupported_type" if source is None else "missing",
+        "valuation_status": valuation_status,
         "quote_status": quote_status, "quote_source": source if quote else None,
         "quote_time": timestamp.isoformat() if timestamp else None, "missing_fields": missing,
     }
