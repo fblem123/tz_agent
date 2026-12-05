@@ -74,16 +74,22 @@ def list_rows(db, type, action, keyword, start_date, end_date):
     if keyword and isinstance(keyword, str) and keyword.strip():
         kw = f"%{keyword.strip()}%"
         q = q.filter(or_(Transaction.code.ilike(kw), Transaction.name.ilike(kw)))
+    parsed_start = None
+    parsed_end = None
     if start_date and isinstance(start_date, str):
         try:
-            q = q.filter(Transaction.date >= date.fromisoformat(start_date))
+            parsed_start = date.fromisoformat(start_date)
         except ValueError:
-            pass
+            raise ApplicationError(422, "开始日期格式无效，须为 YYYY-MM-DD") from None
+        q = q.filter(Transaction.date >= parsed_start)
     if end_date and isinstance(end_date, str):
         try:
-            q = q.filter(Transaction.date <= date.fromisoformat(end_date))
+            parsed_end = date.fromisoformat(end_date)
         except ValueError:
-            pass
+            raise ApplicationError(422, "结束日期格式无效，须为 YYYY-MM-DD") from None
+        q = q.filter(Transaction.date <= parsed_end)
+    if parsed_start and parsed_end and parsed_start > parsed_end:
+        raise ApplicationError(422, "开始日期不能晚于结束日期")
     return q.order_by(Transaction.date.desc(), Transaction.id.desc()).all()
 
 

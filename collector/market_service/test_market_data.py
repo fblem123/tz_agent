@@ -201,6 +201,43 @@ class MarketPersistenceTests(unittest.IsolatedAsyncioTestCase):
                 await quotes_batch(QuotesBatchRequest(codes=[]), "Bearer wrong")
         self.assertEqual(caught.exception.status_code, 401)
 
+    async def test_equal_timestamp_distinct_payload_does_not_overwrite_revision(self):
+        first = self.fund("official_nav", "2026-11-30", "1.21")
+        tied = self.fund("official_nav", "2026-11-30", "1.20")
+        tied["collected_at"] = first["collected_at"]
+        tied["canonical"]["dates"]["collected_at"] = first["collected_at"]
+        await market.persist("fund", first)
+        await market.persist("fund", tied)
+        stored = await market.stored("fund", "000001", "2026-11-30")
+        self.assertEqual(stored["nav"], "1.21")
+
+    async def test_collector_fund_history_handles_placeholder_dashes(self):
+        from services import fund as collector_fund
+
+        class FakeResponse:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def text(self, **_kwargs):
+                return 'jQuery({"Data":{"LSJZList":[{"FSRQ":"2026-12-01","DWJZ":"1.2500","LJJZ":"--","JZZZL":"--"}]}})'
+
+        class FakeSession:
+            def get(self, *_args, **_kwargs):
+                return FakeResponse()
+
+        collector_fund._history_cache._store.clear()
+        with patch.object(collector_fund, "get_http_session", AsyncMock(return_value=FakeSession())), \
+             patch.object(collector_fund, "read_market_cache", AsyncMock(return_value=None)), \
+             patch.object(collector_fund, "write_market_cache", AsyncMock()):
+            rows = await collector_fund.fetch_fund_history("000001", 2)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["nav"], 1.25)
+        self.assertIsNone(rows[0]["acc_nav"])
+        self.assertIsNone(rows[0]["change_pct"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3,6 +3,7 @@
 """
 import asyncio
 import json
+from math import isfinite
 import re
 from typing import Dict, List, Optional
 
@@ -22,6 +23,19 @@ _HEADERS = {
 _TENCENT_HEADERS = {
     "Referer": "https://finance.qq.com/",
 }
+
+
+def _optional_float(value) -> Optional[float]:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text or text in ("--", "-", "null", "None"):
+        return None
+    try:
+        parsed = float(text)
+        return parsed if isfinite(parsed) else None
+    except (TypeError, ValueError):
+        return None
 
 
 async def fetch_fund(code: str) -> Optional[Dict]:
@@ -58,8 +72,8 @@ async def fetch_fund(code: str) -> Optional[Dict]:
         parts = match.group(1).split("~")
         if len(parts) < 9:
             return None
-        nav = float(parts[5] or 0)
-        if nav <= 0:
+        nav = _optional_float(parts[5])
+        if nav is None or nav <= 0:
             return None
 
         history = await fetch_fund_history(norm, 2)
@@ -176,15 +190,19 @@ async def fetch_fund_history(code: str, page_size: int = 20) -> List[Dict]:
 
         data = json.loads(match.group(1))
         lst = (data.get("Data") or {}).get("LSJZList") or []
-        history = [
-            {
+        history = []
+        for item in lst:
+            if not isinstance(item, dict):
+                continue
+            nav = _optional_float(item.get("DWJZ"))
+            if nav is None or nav < 0:
+                continue
+            history.append({
                 "date": item.get("FSRQ"),
-                "nav": float(item.get("DWJZ") or 0),
-                "acc_nav": float(item.get("LJJZ") or 0),
-                "change_pct": float(item.get("JZZZL")) if item.get("JZZZL") not in (None, "") else 0.0,
-            }
-            for item in lst
-        ]
+                "nav": nav,
+                "acc_nav": _optional_float(item.get("LJJZ")),
+                "change_pct": _optional_float(item.get("JZZZL")),
+            })
         _history_cache.set(cache_key, history)
         return history
     except Exception as e:

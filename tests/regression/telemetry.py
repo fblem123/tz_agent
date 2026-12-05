@@ -1,4 +1,6 @@
-import io, json, logging, os, tempfile, threading, uuid
+import asyncio, io, json, logging, os, tempfile, threading, uuid
+if hasattr(asyncio, 'WindowsSelectorEventLoopPolicy'):
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from fastapi.testclient import TestClient
@@ -76,4 +78,6 @@ with tempfile.TemporaryDirectory() as temporary:
     for secret in unsafe:
         assert secret not in str(Mock.export) + stream.getvalue()
     mock.shutdown()
+    import database
+    database.engine.dispose()
     print('Telemetry, allow-list export, usage settlement, UTC limit and protected metrics passed')

@@ -3,6 +3,7 @@
 """
 import asyncio
 import json
+from math import isfinite
 import re
 from typing import Dict, List, Optional
 
@@ -21,6 +22,19 @@ _HEADERS = {
 _TENCENT_HEADERS = {
     "Referer": "https://finance.qq.com/",
 }
+
+
+def _optional_float(value) -> Optional[float]:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text or text in ("--", "-", "null", "None"):
+        return None
+    try:
+        parsed = float(text)
+        return parsed if isfinite(parsed) else None
+    except (TypeError, ValueError):
+        return None
 
 
 async def fetch_fund(code: str) -> Optional[Dict]:
@@ -204,16 +218,20 @@ async def _fetch_fund_history(norm: str, page_size: int, end_date: str | None) -
 
         data = json.loads(match.group(1))
         lst = (data.get("Data") or {}).get("LSJZList") or []
-        history = [
-            {
+        history = []
+        for item in lst:
+            if not isinstance(item, dict):
+                continue
+            nav = _optional_float(item.get("DWJZ"))
+            if nav is None or nav < 0:
+                continue
+            history.append({
                 "date": item.get("FSRQ"),
-                "nav": float(item["DWJZ"]),
-                "nav_decimal": str(item["DWJZ"]),
-                "acc_nav": float(item.get("LJJZ") or 0),
-                "change_pct": float(item.get("JZZZL")) if item.get("JZZZL") not in (None, "") else None,
-            }
-            for item in lst if item.get("DWJZ") not in (None, "")
-        ]
+                "nav": nav,
+                "nav_decimal": str(item["DWJZ"]).strip(),
+                "acc_nav": _optional_float(item.get("LJJZ")),
+                "change_pct": _optional_float(item.get("JZZZL")),
+            })
         await write_market_cache(_history_cache, cache_key, history)
         return history
     except Exception as e:

@@ -8,6 +8,7 @@ import asyncio
 import hmac
 import json
 import os
+import threading
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -28,6 +29,20 @@ from services.quote_dates import SHANGHAI, calendar_name, stock_status
 from services.codes import normalize_fund_code, normalize_stock_code
 from redis import Redis as SyncRedis
 from services.http_client import close_http_client
+
+_clock_lock = threading.Lock()
+_last_collected_at_us = 0
+
+
+def _utc_now_iso() -> str:
+    global _last_collected_at_us
+    now_us = int(datetime.now(timezone.utc).timestamp() * 1_000_000)
+    with _clock_lock:
+        if now_us <= _last_collected_at_us:
+            now_us = _last_collected_at_us + 1
+        _last_collected_at_us = now_us
+    return datetime.fromtimestamp(now_us / 1_000_000, tz=timezone.utc).isoformat()
+
 
 MARKET_SCHEMA = os.getenv("MARKET_DATABASE_SCHEMA", "market")
 if os.getenv("TZAGENT_POSTGRES_HOST"):
@@ -137,7 +152,9 @@ async def persist(asset_type: str, quote: dict) -> None:
         )).scalar_one_or_none()
         if previous and not supplier_compatible(asset_type, previous, quote):
             raise ValueError(f"supplier mapping mismatch for {asset_type} {code}")
-        if previous and not record_is_newer(asset_type, previous, quote):
+        prev_order = _record_order(asset_type, previous) if previous else None
+        curr_order = _record_order(asset_type, quote)
+        if previous and curr_order < prev_order:
             return
         quote = dict(quote)
         quote["record_id"] = str(uuid.uuid4())
@@ -157,6 +174,8 @@ async def persist(asset_type: str, quote: dict) -> None:
                     market_records.c.asset_type == asset_type, market_records.c.code == code,
                     market_records.c.data_type == data_type, market_records.c.observation_date == observation_date,
                 ).values(payload=previous))
+            return
+        if previous and curr_order == prev_order:
             return
         insert = pg_insert if engine.dialect.name == "postgresql" else sqlite_insert
         statement = insert(market_records).values(
@@ -207,7 +226,7 @@ def standardize(asset_type: str, code: str, payload: dict) -> dict | None:
             return None
         decimal_values[field] = format(value, "f")
     result["code"] = normalized
-    collected_at = datetime.now(timezone.utc).isoformat()
+    collected_at = _utc_now_iso()
     source = result.get("source")
     if not source:
         return None
@@ -466,25 +485,26 @@ def supplier_compatible(asset_type: str, previous: dict, current: dict) -> bool:
     return True
 
 
+def _record_order(asset_type: str, payload: dict):
+    def instant(field):
+        raw = payload.get(field)
+        if not raw:
+            return float("-inf")
+        parsed = datetime.fromisoformat(raw)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=ZoneInfo("Asia/Shanghai"))
+        return parsed.timestamp()
+
+    revision = instant("request_started_at" if payload.get("request_started_at") else "collected_at")
+    if asset_type == "stock":
+        return payload.get("trading_date") or "", instant("quote_time"), revision
+    if payload.get("data_type") == "intraday_estimate":
+        return instant("estimate_time"), revision
+    return payload.get("nav_date") or "", revision
+
+
 def record_is_newer(asset_type: str, previous: dict, current: dict) -> bool:
-    def order(payload):
-        def instant(field):
-            raw = payload.get(field)
-            if not raw:
-                return float("-inf")
-            parsed = datetime.fromisoformat(raw)
-            if parsed.tzinfo is None:
-                parsed = parsed.replace(tzinfo=ZoneInfo("Asia/Shanghai"))
-            return parsed.timestamp()
-
-        revision = instant("request_started_at" if payload.get("request_started_at") else "collected_at")
-        if asset_type == "stock":
-            return payload.get("trading_date") or "", instant("quote_time"), revision
-        if payload.get("data_type") == "intraday_estimate":
-            return instant("estimate_time"), revision
-        return payload.get("nav_date") or "", revision
-
-    return order(current) >= order(previous)
+    return _record_order(asset_type, current) >= _record_order(asset_type, previous)
 
 
 app = FastAPI(title="TZAgent Market Data Service", version="1.0.0", lifespan=lifespan)

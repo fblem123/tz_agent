@@ -45,7 +45,7 @@ def _apply_filters(
     market_cap_max,
     turnover_min,
     turnover_max,
-    has_roe: bool = True,
+    vol_ratio_min=None,
 ) -> list:
     result = []
     for s in stocks:
@@ -55,12 +55,13 @@ def _apply_filters(
         cp = s.get("change_pct", 0) or 0
         cap = s.get("market_cap") or 0
         turnover = s.get("turnover") or 0
+        vol_ratio = s.get("vol_ratio")
 
         if pe_max is not None and (pe is None or pe <= 0 or pe > pe_max):
             continue
         if pb_max is not None and (pb is None or pb <= 0 or pb > pb_max):
             continue
-        if roe_min is not None and has_roe and (roe is None or roe < roe_min):
+        if roe_min is not None and (roe is None or roe < roe_min):
             continue
         if change_min is not None and cp < change_min:
             continue
@@ -73,6 +74,8 @@ def _apply_filters(
         if turnover_min is not None and turnover < turnover_min:
             continue
         if turnover_max is not None and turnover > turnover_max:
+            continue
+        if vol_ratio_min is not None and (vol_ratio is None or vol_ratio < vol_ratio_min):
             continue
         result.append(s)
     return result
@@ -93,9 +96,13 @@ async def _load_universe() -> tuple[list, str]:
 
 
 async def screen_stocks(algorithm, pe_max, pb_max, roe_min, change_min, change_max,
-                        market_cap_min, market_cap_max, turnover_min, turnover_max):
+                        market_cap_min, market_cap_max, turnover_min, turnover_max, vol_ratio_min=None):
     """多因子选股筛选（东财实时全维度 + 腾讯高可用兜底）"""
     universe, source = await _load_universe()
+    if not universe:
+        raise ApplicationError(503, "行情数据源暂不可用，请稍后重试。")
+    if roe_min is not None and source != "eastmoney":
+        raise ApplicationError(503, "备用行情缺少 ROE 数据。请稍后重试，或移除 ROE 下限后重新筛选。")
     filtered = _apply_filters(
         universe,
         pe_max,
@@ -107,19 +114,28 @@ async def screen_stocks(algorithm, pe_max, pb_max, roe_min, change_min, change_m
         market_cap_max,
         turnover_min,
         turnover_max,
-        has_roe=(source == "eastmoney"),
+        vol_ratio_min=vol_ratio_min,
     )
     scored = rank_stocks(filtered, algorithm)
-    return {"total": len(scored), "source": source, "algorithm": algorithm, "stocks": scored}
+    return {
+        "total": len(scored),
+        "universe_size": len(universe),
+        "source": source,
+        "algorithm": algorithm,
+        "stocks": scored,
+    }
 
 
 async def daily_recommendations(algorithm):
     """每日优选：综合评分最高的 12 只核心标的"""
     universe, source = await _load_universe()
+    if not universe:
+        raise ApplicationError(503, "行情数据源暂不可用，请稍后重试。")
     scored = rank_stocks((s for s in universe if (s.get("price") or 0) > 0), algorithm)
     return {
         "date": str(date.today()),
         "source": source,
+        "universe_size": len(universe),
         "algorithm": algorithm,
         "recommendations": scored[:12],
     }

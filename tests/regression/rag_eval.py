@@ -18,6 +18,7 @@ fixtures = Path(__file__).with_name("rag")
 with tempfile.TemporaryDirectory() as directory:
     os.environ.update(DATABASE_URL=f"sqlite:///{directory}/rag.db", AI_SESSION_SECURE="false",
                       AI_OWNER_ACCESS_TOKEN="rag-evaluation-fixture-" * 2, WORKSPACE_ISOLATION="false")
+    from database import engine
     from features.assistant.knowledge import retrieve
     from integrations.model import embeddings
     from main import app
@@ -75,3 +76,4 @@ with tempfile.TemporaryDirectory() as directory:
                           "semantic_probe": semantic_probe, "cases": results}, ensure_ascii=False))
         if not args.baseline:
             assert first * 5 >= known * 4 and within == known and rejected == unknown, results
+    engine.dispose()
