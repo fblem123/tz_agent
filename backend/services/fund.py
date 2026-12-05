@@ -3,13 +3,14 @@
 """
 import asyncio
 import json
+from math import isfinite
 import re
 from typing import Dict, List, Optional
 
 import aiohttp
 
 from services.codes import normalize_fund_code
-from services.http_client import TTLCache, get_http_session
+from services.http_client import TTLCache, coalesce_requests, get_http_session, read_market_cache, write_market_cache
 
 _fund_cache = TTLCache(default_ttl=5.0, max_size=512)
 _history_cache = TTLCache(default_ttl=120.0, max_size=256)
@@ -23,13 +24,31 @@ _TENCENT_HEADERS = {
 }
 
 
+def _optional_float(value) -> Optional[float]:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text or text in ("--", "-", "null", "None"):
+        return None
+    try:
+        parsed = float(text)
+        return parsed if isfinite(parsed) else None
+    except (TypeError, ValueError):
+        return None
+
+
 async def fetch_fund(code: str) -> Optional[Dict]:
-    """获取基金净值（腾讯基金行情；盘中估值接口已下线，估值回退为最新确认净值）"""
+    """Fetch a fund through the configured staged market-data read path."""
     norm = normalize_fund_code(code)
     if not norm:
         return None
+    result = await fetch_funds([norm])
+    return result.get(norm)
 
-    cached = _fund_cache.get(f"f:{norm}")
+
+@coalesce_requests
+async def _fetch_fund(norm: str) -> Optional[Dict]:
+    cached = await read_market_cache(_fund_cache, f"official-fund-v2:{norm}")
     if cached is not None:
         return cached
 
@@ -58,39 +77,65 @@ async def fetch_fund(code: str) -> Optional[Dict]:
         if len(parts) < 9:
             return None
         nav = float(parts[5] or 0)
-        if nav <= 0:
+        if not parts[5] or nav < 0:
             return None
 
         history = await fetch_fund_history(norm, 2)
         latest = history[0] if history else {}
-        nav_date = parts[8].strip() or latest.get("date", "")
+        nav_date = parts[8].strip()
+        matched = bool(nav_date and nav_date == latest.get("date"))
         data = {
             "code": norm,
             "name": parts[1].strip(),
             "nav_date": nav_date,
             "nav": nav,
-            "est_nav": nav,
-            "est_change_pct": float(latest.get("change_pct") or 0),
-            "est_time": nav_date,
+            "data_type": "official_nav", "source": "tencent+eastmoney" if matched else "tencent",
+            "est_change_pct": latest.get("change_pct") if matched else None,
+            "previous_nav": history[1].get("nav") if matched and len(history) > 1 else None,
+            "previous_nav_date": history[1].get("date") if matched and len(history) > 1 else None,
         }
-        _fund_cache.set(f"f:{norm}", data)
+        await write_market_cache(_fund_cache, f"official-fund-v2:{norm}", data)
         return data
     except Exception as e:
         print(f"[fund] fetch error {norm}: {e}")
         return None
 
 
-async def fetch_funds(codes: List[str]) -> Dict[str, Dict]:
-    if not codes:
-        return {}
-    norm_list = [normalize_fund_code(c) for c in codes]
-    tasks = [fetch_fund(nc) for nc in norm_list]
-    results = await asyncio.gather(*tasks, return_exceptions=True)
+async def fetch_funds(codes: List[str], scope: Optional[str] = None, universe_codes=None) -> Dict[str, Dict]:
+    from services.market_client import get_quote_batch, log_shadow_differences, read_mode, service_codes
+
+    remote = await get_quote_batch("fund", codes, scope=scope, universe_codes=universe_codes)
+    mode = read_mode()
+    selected_codes = service_codes(codes, "fund")
+    if remote is not None and mode == "service":
+        return remote
+    if remote is not None and mode == "selective":
+        selected = set(selected_codes)
+        legacy = await _fetch_funds_legacy([code for code in codes if normalize_fund_code(code) not in selected])
+        legacy.update(remote)
+        return legacy
+    legacy = await _fetch_funds_legacy(codes)
+    if remote is not None and mode == "shadow":
+        log_shadow_differences("fund", legacy, remote)
+    return legacy
+
+
+async def _fetch_funds_legacy(codes: List[str]) -> Dict[str, Dict]:
+    aliases = {}
+    for code in codes:
+        norm = normalize_fund_code(code)
+        if norm:
+            aliases.setdefault(norm, []).append(code)
+    normalized = list(aliases)
     out: Dict[str, Dict] = {}
-    for orig, norm, r in zip(codes, norm_list, results):
-        if r and not isinstance(r, Exception):
-            out[norm] = r
-            out[orig] = r
+    for i in range(0, len(normalized), 20):
+        batch = normalized[i:i + 20]
+        results = await asyncio.gather(*(_fetch_fund(norm) for norm in batch))
+        for norm, result in zip(batch, results):
+            if result:
+                out[norm] = result
+                for alias in aliases[norm]:
+                    out[alias] = result
     return out
 
 
@@ -132,13 +177,18 @@ async def search_fund(keyword: str) -> List[Dict]:
         return []
 
 
-async def fetch_fund_history(code: str, page_size: int = 20) -> List[Dict]:
+async def fetch_fund_history(code: str, page_size: int = 20, end_date: str | None = None) -> List[Dict]:
     """获取基金历史净值（东方财富）"""
     norm = normalize_fund_code(code)
     if not norm:
         return []
-    cache_key = f"fh:{norm}:{page_size}"
-    cached = _history_cache.get(cache_key)
+    return await _fetch_fund_history(norm, page_size, end_date)
+
+
+@coalesce_requests
+async def _fetch_fund_history(norm: str, page_size: int, end_date: str | None) -> List[Dict]:
+    cache_key = f"fh:{norm}:{page_size}:{end_date or 'latest'}"
+    cached = await read_market_cache(_history_cache, cache_key)
     if cached is not None:
         return cached
 
@@ -149,7 +199,7 @@ async def fetch_fund_history(code: str, page_size: int = 20) -> List[Dict]:
         "pageIndex": "1",
         "pageSize": str(page_size),
         "startDate": "",
-        "endDate": "",
+        "endDate": end_date or "",
         "_": "1",
     }
     try:
@@ -168,16 +218,21 @@ async def fetch_fund_history(code: str, page_size: int = 20) -> List[Dict]:
 
         data = json.loads(match.group(1))
         lst = (data.get("Data") or {}).get("LSJZList") or []
-        history = [
-            {
+        history = []
+        for item in lst:
+            if not isinstance(item, dict):
+                continue
+            nav = _optional_float(item.get("DWJZ"))
+            if nav is None or nav < 0:
+                continue
+            history.append({
                 "date": item.get("FSRQ"),
-                "nav": float(item.get("DWJZ") or 0),
-                "acc_nav": float(item.get("LJJZ") or 0),
-                "change_pct": float(item.get("JZZZL")) if item.get("JZZZL") not in (None, "") else 0.0,
-            }
-            for item in lst
-        ]
-        _history_cache.set(cache_key, history)
+                "nav": nav,
+                "nav_decimal": str(item["DWJZ"]).strip(),
+                "acc_nav": _optional_float(item.get("LJJZ")),
+                "change_pct": _optional_float(item.get("JZZZL")),
+            })
+        await write_market_cache(_history_cache, cache_key, history)
         return history
     except Exception as e:
         print(f"[fund] history error {norm}: {e}")

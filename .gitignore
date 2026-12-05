@@ -27,3 +27,10 @@ frontend/dist/
 *.sqlite3
 *.db
 *.log
+
+!.env.observability.example
+/backups/
+
+.venv-mcp/
+.venv-review/
+artifacts/

@@ -3,6 +3,8 @@
 """
 import re
 
+_MARKET_ALIASES = {"ss": "sh", "sh": "sh", "sz": "sz", "bj": "bj"}
+
 
 def normalize_stock_code(code: str) -> str:
     """
@@ -17,22 +19,17 @@ def normalize_stock_code(code: str) -> str:
     raw = code.strip().lower()
 
     # 处理 600036.sh / 000001.sz / 830799.bj 格式
-    if "." in raw:
-        left, right = raw.split(".", 1)
-        if right in ("sh", "ss") and left.isdigit():
-            return f"sh{left}"
-        if right == "sz" and left.isdigit():
-            return f"sz{left}"
-        if right == "bj" and left.isdigit():
-            return f"bj{left}"
+    suffix = re.fullmatch(r"([0-9]{6})\.(sh|ss|sz|bj)", raw)
+    if suffix:
+        return _MARKET_ALIASES[suffix[2]] + suffix[1]
 
     # 已有 sh / sz / bj 前缀
-    m = re.match(r"^(sh|sz|bj)(\d{6})$", raw)
+    m = re.fullmatch(r"(sh|ss|sz|bj)([0-9]{6})", raw)
     if m:
-        return f"{m.group(1)}{m.group(2)}"
+        return _MARKET_ALIASES[m[1]] + m[2]
 
     # 纯6位数字自动推断市场
-    if re.match(r"^\d{6}$", raw):
+    if re.fullmatch(r"[0-9]{6}", raw):
         if raw.startswith(("6", "5", "900")):
             return f"sh{raw}"
         if raw.startswith(("0", "3", "1", "200")):
@@ -40,7 +37,7 @@ def normalize_stock_code(code: str) -> str:
         if raw.startswith(("4", "8", "92")):
             return f"bj{raw}"
 
-    return raw
+    return ""
 
 
 def normalize_fund_code(code: str) -> str:
@@ -50,9 +47,8 @@ def normalize_fund_code(code: str) -> str:
     if not code:
         return ""
     raw = code.strip().upper()
-    if raw.endswith(".OF"):
-        raw = raw[:-3]
-    return raw.strip()
+    match = re.fullmatch(r"([0-9]{6})(?:\.OF)?", raw)
+    return match[1] if match else ""
 
 
 def normalize_asset_code(asset_type: str, code: str) -> str:
@@ -61,4 +57,11 @@ def normalize_asset_code(asset_type: str, code: str) -> str:
         return normalize_stock_code(code)
     if asset_type == "fund":
         return normalize_fund_code(code)
-    return (code or "").strip()
+    return ""
+
+
+def require_asset_code(asset_type: str, code: str) -> str:
+    normalized = normalize_asset_code(asset_type, code)
+    if not normalized:
+        raise ValueError("证券类型或代码无效")
+    return normalized

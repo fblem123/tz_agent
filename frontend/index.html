@@ -1,18 +1,58 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>智仓 Pro · 专业投研与资产工作台</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap"
-      rel="stylesheet"
-    />
-  </head>
-  <body>
-    <div id="root"></div>
-    <script type="module" src="/src/main.jsx"></script>
-  </body>
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="在一个私有工作台管理持仓、交易和自选，查看行情与仓位变化。" />
+  <title>智仓工作台</title>
+  <!-- cover-styles -->
+  <script type="module" src="/src/cover.ts"></script>
+</head>
+<body class="cover-page">
+  <header class="cover-header cover-width">
+    <a href="/" class="cover-brand" aria-label="智仓首页"><span aria-hidden="true">α</span> 智仓</a>
+    <nav class="cover-header-nav" aria-label="首页导航">
+      <a href="#features">功能</a>
+      <a class="cover-header-entry" href="/portfolio" data-workspace hidden>工作台</a>
+    </nav>
+  </header>
+  <main class="cover-width">
+    <section class="cover-hero" aria-labelledby="cover-title">
+      <div class="cover-hero-copy">
+        <p class="cover-eyebrow">个人投资工作台</p>
+        <h1 id="cover-title">让投资账本<br /><em>一目了然</em></h1>
+        <p class="cover-description">在一个私有工作台管理持仓、交易和自选，查看行情与仓位变化。</p>
+        <div class="cover-actions">
+          <a class="cover-button cover-button-primary" href="?action=login" data-auth="account">登录工作台 <span aria-hidden="true">→</span></a>
+          <a class="cover-button cover-button-secondary" href="?action=register" data-auth="register">注册账号</a>
+          <a class="cover-button cover-button-primary" href="/portfolio" data-workspace hidden>进入工作台 <span aria-hidden="true">→</span></a>
+        </div>
+      </div>
+      <figure class="cover-preview" aria-label="持仓总览界面示意">
+        <div class="cover-preview-window">
+          <div class="cover-preview-toolbar">
+            <span class="cover-preview-dot"></span><span>持仓总览</span><span class="cover-preview-label">界面示意</span>
+          </div>
+          <div class="cover-preview-content">
+            <div class="cover-preview-summary"><span>组合资产</span><strong>¥ ······</strong></div>
+            <div class="cover-preview-chart" aria-hidden="true">
+              <i style="height:34%"></i><i style="height:52%"></i><i style="height:43%"></i><i style="height:62%"></i><i style="height:55%"></i>
+              <i style="height:70%"></i><i style="height:81%"></i><i style="height:74%"></i><i style="height:90%"></i>
+            </div>
+            <div class="cover-preview-row"><span>仓位结构</span><span class="cover-preview-bar"></span></div>
+            <div class="cover-preview-row"><span>持有品类</span><span>股票 · 基金</span></div>
+          </div>
+        </div>
+      </figure>
+    </section>
+    <section id="features" class="cover-features" aria-label="工作台功能">
+      <article><h2>持仓与交易</h2><p>集中管理持仓与交易流水，支持 CSV 导入和导出。</p></article>
+      <article><h2>行情与选股</h2><p>追踪自选行情，使用量化条件筛选标的。</p></article>
+      <article><h2>AI 小助手与 MCP</h2><p>查询仓位排行、行业分布和缺失行情。</p></article>
+    </section>
+    <p id="cover-form-status" class="cover-form-loading" role="status"></p>
+    <div id="cover-dialog"></div>
+  </main>
+  <noscript><p class="cover-form-loading">启用 JavaScript 后即可登录或注册工作台。</p></noscript>
+</body>
 </html>

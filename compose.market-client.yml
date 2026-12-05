@@ -1,0 +1,21 @@
+services:
+  backend:
+    image: ${BACKEND_IMAGE:?Set immutable backend image}
+    build: !reset null
+    environment:
+      MARKET_SERVICE_URL: http://market-service:8100
+      MARKET_READ_MODE: ${MARKET_READ_MODE:-legacy}
+      MARKET_INTERNAL_TOKEN_FILE: /run/secrets/market_internal_token
+      MARKET_SERVICE_CODES: ${MARKET_SERVICE_CODES:-}
+    secrets:
+      - market_internal_token
+    networks: [default, market-api]
+
+networks:
+  market-api:
+    external: true
+    name: ${MARKET_API_NETWORK:-tz_agent_default}
+
+secrets:
+  market_internal_token:
+    file: ${MARKET_INTERNAL_TOKEN_FILE:?Set path to the internal API token file}

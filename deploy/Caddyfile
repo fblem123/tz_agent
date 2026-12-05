@@ -1,0 +1,103 @@
+agentzc.online {
+    route {
+        header X-Tzagent-Release {$TZAGENT_RELEASE:local}
+
+        @internal path /internal /internal/*
+        respond @internal 404
+
+        handle /refresh {
+            header Cache-Control "no-store"
+            header Clear-Site-Data "\"cache\""
+            redir * /portfolio?release={$TZAGENT_RELEASE:local} 303
+        }
+
+        handle /assets/index-DIkG2vYq.js {
+            header Cache-Control "no-store"
+            header Content-Type application/javascript
+            respond "window.location.replace('/refresh');" 200
+        }
+
+        handle /assets/* {
+            root * /data/tzagent-release-assets
+            encode zstd gzip
+            header {
+                Cache-Control "public, max-age=31536000, immutable"
+                match status 200 206 304
+            }
+            file_server
+        }
+
+        @account {
+            path /login/account /login/register /login/register/code /login/reset /login/reset/code
+            method POST
+        }
+        handle @account {
+            route {
+                header Cache-Control "no-store"
+                request_body {
+                    max_size 4096B
+                }
+                rewrite * /internal/workspace{path}
+                reverse_proxy {$TZAGENT_API_UPSTREAM:backend:8000} {
+                    header_up -Authorization
+                    header_up X-Tzagent-Auth-Client {http.request.remote.host}
+                    import /data/tzagent-workspace-auth.caddy
+                }
+            }
+        }
+
+        @login path /login
+        handle @login {
+            route {
+                header Cache-Control "no-store"
+                basic_auth {
+                    import /etc/caddy/users
+                }
+                rewrite * /internal/workspace-login
+                reverse_proxy {$TZAGENT_API_UPSTREAM:backend:8000} {
+                    header_up -Authorization
+                    header_up X-Tzagent-Workspace-User {http.auth.user.id}
+                    import /data/tzagent-workspace-auth.caddy
+                }
+            }
+        }
+
+        @mcp {
+            path /mcp/portfolio
+            method GET
+        }
+        handle @mcp {
+            header Cache-Control "no-store"
+            reverse_proxy {$TZAGENT_API_UPSTREAM:backend:8000}
+        }
+
+        @private_api path /api /api/* /health /ready
+        handle @private_api {
+            route {
+                header Cache-Control "no-store"
+                @obsolete_client {
+                    method GET
+                    path /api/portfolio /api/watchlist /api/transactions /api/market/indices /api/strategy/daily
+                    not header X-Workspace-Session *
+                }
+                header @obsolete_client Clear-Site-Data "\"cache\""
+                forward_auth {$TZAGENT_API_UPSTREAM:backend:8000} {
+                    uri /internal/workspace-auth
+                }
+                request_body {
+                    max_size 11MB
+                }
+                reverse_proxy {$TZAGENT_API_UPSTREAM:backend:8000} {
+                    header_up -Authorization
+                }
+            }
+        }
+
+        handle {
+            encode zstd gzip
+            reverse_proxy {$TZAGENT_WEB_UPSTREAM:frontend:80} {
+                header_up -Authorization
+            }
+        }
+    }
+}

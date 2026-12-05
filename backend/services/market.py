@@ -3,14 +3,17 @@
 """
 import asyncio
 import json
+import os
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+import math
 from typing import Any, Dict, List, Optional
 
 import aiohttp
 
+from services.quote_dates import SHANGHAI, stock_status
 from services.codes import normalize_stock_code
-from services.http_client import TTLCache, get_http_session
+from services.http_client import TTLCache, coalesce_requests, get_http_session, read_market_cache, write_market_cache
 
 _quote_cache = TTLCache(default_ttl=5.0, max_size=1024)
 _kline_cache = TTLCache(default_ttl=60.0, max_size=256)
@@ -39,20 +42,35 @@ def _safe_float(parts: List[str], idx: int, positive_only: bool = True) -> Optio
 
 def _parse_one(code: str, payload: str) -> Optional[Dict[str, Any]]:
     parts = payload.split("~")
-    if len(parts) < 35:
+    if len(parts) < 35 or parts[2].strip() != code[2:]:
         return None
     try:
-        price = float(parts[3]) if parts[3] else 0.0
-        prev_close = float(parts[4]) if parts[4] else 0.0
-        change = round(price - prev_close, 3) if price and prev_close else 0.0
-        change_pct = round(change / prev_close * 100, 2) if price and prev_close else 0.0
+        price = float(parts[3])
+        prev_close = float(parts[4])
+        if not all(math.isfinite(v) and v >= 0 for v in (price, prev_close)):
+            return None
+        quote_time = None
+        for stamp, fmt in ((parts[30], "%Y%m%d%H%M%S"), (f"{parts[30]} {parts[31]}", "%Y-%m-%d %H:%M:%S")):
+            try:
+                quote_time = datetime.strptime(stamp, fmt).replace(tzinfo=SHANGHAI).isoformat()
+                break
+            except ValueError:
+                continue
+        change = round(price - prev_close, 3)
+        change_pct = round((price - prev_close) / prev_close * 100, 2) if prev_close else None
         total_cap = _safe_float(parts, 45)
         circ_cap = _safe_float(parts, 44)
-        return {
+        result = {
             "code": code,
+            "quote_time": quote_time,
+            "trading_date": quote_time[:10] if quote_time else None,
+            "source": "tencent", "currency": "USD" if code.startswith("sh900") else "HKD" if code.startswith("sz200") else "CNY",
+            "price_basis": "raw", "data_type": "realtime_quote",
             "name": parts[1].strip(),
             "price": price,
             "prev_close": prev_close,
+            "price_decimal": parts[3],
+            "prev_close_decimal": parts[4],
             "open": float(parts[5]) if parts[5] else 0.0,
             "high": float(parts[33]) if len(parts) > 33 and parts[33] else 0.0,
             "low": float(parts[34]) if len(parts) > 34 and parts[34] else 0.0,
@@ -66,11 +84,33 @@ def _parse_one(code: str, payload: str) -> Optional[Dict[str, Any]]:
             "market_cap": total_cap if total_cap is not None else circ_cap,
             "vol_ratio": _safe_float(parts, 49),
         }
+        status = stock_status(result)
+        result["quote_status"] = "stale" if status == "expired" else status
+        return result
     except Exception:
         return None
 
 
-async def fetch_stocks(codes: List[str]) -> Dict[str, Dict]:
+async def fetch_stocks(codes: List[str], scope: Optional[str] = None, universe_codes=None) -> Dict[str, Dict]:
+    from services.market_client import get_quote_batch, log_shadow_differences, read_mode, service_codes
+
+    remote = await get_quote_batch("stock", codes, scope=scope, universe_codes=universe_codes)
+    mode = read_mode()
+    selected_codes = service_codes(codes, "stock")
+    if remote is not None and mode == "service":
+        return remote
+    if remote is not None and mode == "selective":
+        selected = set(selected_codes)
+        legacy = await _fetch_stocks_legacy([code for code in codes if normalize_stock_code(code) not in selected])
+        legacy.update(remote)
+        return legacy
+    legacy = await _fetch_stocks_legacy(codes)
+    if remote is not None and mode == "shadow":
+        log_shadow_differences("stock", legacy, remote)
+    return legacy
+
+
+async def _fetch_stocks_legacy(codes: List[str]) -> Dict[str, Dict]:
     if not codes:
         return {}
 
@@ -94,42 +134,45 @@ async def fetch_stocks(codes: List[str]) -> Dict[str, Dict]:
     if not to_fetch:
         return result
 
-    session = await get_http_session()
-    # 单批上限200（URL约1.8KB）：代理环境下每条新建连接约5s，批次越少越快
+    to_fetch.sort()
     for i in range(0, len(to_fetch), 200):
-        batch = to_fetch[i: i + 200]
-        batch_set = set(batch)
-        url = "http://qt.gtimg.cn/q=" + ",".join(batch)
-        raw = None
-        for attempt in range(2):
-            try:
-                async with session.get(
-                    url,
-                    headers=_TENCENT_HEADERS,
-                    timeout=aiohttp.ClientTimeout(total=10),
-                ) as resp:
-                    raw = await resp.read()
-                break
-            except Exception as e:
-                if attempt == 1:
-                    print(f"[market] fetch error {batch[:3]}...: {e}")
-        if raw is None:
-            continue
-        text = raw.decode("gbk", errors="replace")
-        for line in text.strip().splitlines():
-            m = re.match(r'\s*v_([a-zA-Z0-9_]+)="([^"]*)"', line)
-            if not m:
-                continue
-            var_code = m.group(1).lower()
-            if var_code not in batch_set:
-                continue
-            data = _parse_one(var_code, m.group(2))
-            if data:
-                _quote_cache.set(f"s:{var_code}", data)
-                result[var_code] = data
-                for orig in norm_map.get(var_code, []):
-                    result[orig] = data
+        quotes = await _fetch_stock_batch(tuple(to_fetch[i:i + 200]))
+        for code, data in quotes.items():
+            result[code] = data
+            for orig in norm_map[code]:
+                result[orig] = data
 
+    return result
+
+
+@coalesce_requests
+async def _fetch_stock_batch(batch: tuple[str, ...]) -> Dict[str, Dict]:
+    batch_set = set(batch)
+    url = "http://qt.gtimg.cn/q=" + ",".join(batch)
+    session = await get_http_session()
+    for attempt in range(2):
+        try:
+            async with session.get(
+                url, headers=_TENCENT_HEADERS, timeout=aiohttp.ClientTimeout(total=10),
+            ) as resp:
+                raw = await resp.read()
+            break
+        except (aiohttp.ClientError, TimeoutError) as error:
+            if attempt == 1:
+                print(f"[market] fetch error {batch[:3]}...: {error}")
+                return {}
+            await asyncio.sleep(0.5)
+
+    result = {}
+    for line in raw.decode("gbk", errors="replace").strip().splitlines():
+        match = re.match(r'\s*v_([a-zA-Z0-9_]+)="([^"]*)"', line)
+        if match:
+            code = match.group(1).lower()
+            if code in batch_set:
+                data = _parse_one(code, match.group(2))
+                if data:
+                    _quote_cache.set(f"s:{code}", data)
+                    result[code] = data
     return result
 
 
@@ -148,12 +191,14 @@ async def search_stock(keyword: str) -> List[Dict]:
         return []
     # HTTPS 会被东财按客户端指纹路由到错误的搜索服务，HTTP 明文接口返回正常 JSON
     url = "http://searchapi.eastmoney.com/api/suggest/get"
+    search_token = os.getenv("EASTMONEY_SEARCH_TOKEN", "").strip()
     params = {
         "type": "14",
-        "token": "D43BF722C8E33BDC906FB84D85E326E8",
         "input": kw,
         "count": "12",
     }
+    if search_token:
+        params["token"] = search_token
     try:
         session = await get_http_session()
         async with session.get(
@@ -191,6 +236,7 @@ async def search_stock(keyword: str) -> List[Dict]:
         return []
 
 
+@coalesce_requests
 async def get_stock_kline(code: str, days: int = 65) -> List[Dict]:
     """获取股票近N日K线数据（腾讯前复权日K线API，volume单位：手）"""
     norm = normalize_stock_code(code)
@@ -198,7 +244,7 @@ async def get_stock_kline(code: str, days: int = 65) -> List[Dict]:
         return []
 
     cache_key = f"kline:{norm}:{days}"
-    cached = _kline_cache.get(cache_key)
+    cached = await read_market_cache(_kline_cache, cache_key)
     if cached is not None:
         return cached
 
@@ -241,7 +287,7 @@ async def get_stock_kline(code: str, days: int = 65) -> List[Dict]:
                     "low": float(b[4]),
                     "volume": float(b[5]),
                 })
-        _kline_cache.set(cache_key, result)
+        await write_market_cache(_kline_cache, cache_key, result)
         return result
     except Exception as e:
         print(f"[market] kline error {norm}: {e}")
@@ -449,6 +495,7 @@ async def analyze_stock(code: str, days: int = 60) -> Dict:
     }
 
 
+@coalesce_requests
 async def get_eastmoney_stocks(
     pe_max: Optional[float] = None,
     pb_max: Optional[float] = None,
@@ -464,22 +511,24 @@ async def get_eastmoney_stocks(
 ) -> List[Dict]:
     """东方财富沪深京行情筛选接口（含真实 ROE、量比、主力净流入）"""
     cache_key = f"em:p{page}:s{page_size}"
-    items = _screen_cache.get(cache_key)
+    items = await read_market_cache(_screen_cache, cache_key)
     if items is None:
         fields = "f2,f3,f5,f6,f8,f9,f10,f12,f14,f20,f23,f37,f62"
         url = "https://push2.eastmoney.com/api/qt/clist/get"
+        clist_ut = os.getenv("EASTMONEY_CLIST_UT", "").strip()
         params = {
             "pn": str(page),
             "pz": str(page_size),
             "po": "1",
             "np": "1",
-            "ut": "bd1d9ddb04089700cf9c27f6f7426281",
             "fltt": "2",
             "invt": "2",
             "fid": "f20",  # 按总市值降序优先覆盖核心标的
             "fs": "m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23",
             "fields": fields,
         }
+        if clist_ut:
+            params["ut"] = clist_ut
         try:
             session = await get_http_session()
             data = None
@@ -500,7 +549,7 @@ async def get_eastmoney_stocks(
             raw_diff = ((data or {}).get("data") or {}).get("diff") or []
             items = list(raw_diff.values()) if isinstance(raw_diff, dict) else list(raw_diff)
             if items:
-                _screen_cache.set(cache_key, items)
+                await write_market_cache(_screen_cache, cache_key, items)
         except Exception as e:
             print(f"[market] eastmoney clist fallback trigger: {e}")
             return []

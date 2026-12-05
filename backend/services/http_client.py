@@ -1,12 +1,17 @@
 """
 共享异步 HTTP 客户端连接池与带容量上限的 TTL 缓存
 """
+import asyncio
+import json
 import os
 import time
 from collections import OrderedDict
+from functools import wraps
 from typing import Any, Optional
 
 import aiohttp
+from redis.asyncio import Redis
+from redis.exceptions import RedisError
 
 _DEFAULT_HEADERS = {
     "User-Agent": (
@@ -19,6 +24,30 @@ _DEFAULT_HEADERS = {
 }
 
 _session: Optional[aiohttp.ClientSession] = None
+_inflight = {}
+_cache_url = os.getenv("CACHE_REDIS_URL")
+_shared_cache = Redis.from_url(_cache_url, socket_connect_timeout=0.2, socket_timeout=0.2) if _cache_url else None
+
+
+def coalesce_requests(fetch):
+    """Share one upstream lookup between callers with the same arguments."""
+    @wraps(fetch)
+    async def wrapped(*args, **kwargs):
+        key = (fetch, args, tuple(sorted(kwargs.items())))
+        task = _inflight.get(key)
+        if task is None:
+            task = asyncio.create_task(fetch(*args, **kwargs))
+            _inflight[key] = task
+
+            def finished(completed):
+                _inflight.pop(key, None)
+                if not completed.cancelled():
+                    completed.exception()
+
+            task.add_done_callback(finished)
+        return await asyncio.shield(task)
+
+    return wrapped
 
 
 class TTLCache:
@@ -57,6 +86,34 @@ class TTLCache:
             self._store.popitem(last=False)
 
 
+async def read_market_cache(cache: TTLCache, key: str):
+    local = cache.get(key)
+    if local is not None or _shared_cache is None:
+        return local
+    try:
+        raw = await _shared_cache.get(f"tzagent:market:v1:{key}")
+        if raw:
+            expires, value = json.loads(raw)
+            remaining = expires - time.time()
+            if remaining > 0:
+                cache.set(key, value, ttl=remaining)
+                return value
+    except (RedisError, ValueError, TypeError):
+        pass
+    return None
+
+
+async def write_market_cache(cache: TTLCache, key: str, value) -> None:
+    ttl = cache.default_ttl
+    cache.set(key, value)
+    if _shared_cache is not None:
+        try:
+            payload = json.dumps((time.time() + ttl, value))
+            await _shared_cache.set(f"tzagent:market:v1:{key}", payload, px=int(ttl * 1000))
+        except RedisError:
+            pass
+
+
 async def init_http_client() -> aiohttp.ClientSession:
     global _session
     if _session is None or _session.closed:
@@ -73,6 +130,7 @@ async def init_http_client() -> aiohttp.ClientSession:
             timeout=timeout,
             headers=_DEFAULT_HEADERS,
             trust_env=True,
+            raise_for_status=True,
         )
     return _session
 
@@ -83,8 +141,15 @@ async def get_http_session() -> aiohttp.ClientSession:
     return _session
 
 
-async def close_http_client() -> None:
+async def close_http_client(close_cache: bool = True) -> None:
     global _session
+    tasks = tuple(_inflight.values())
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
     if _session is not None and not _session.closed:
         await _session.close()
     _session = None
+    if close_cache and _shared_cache is not None:
+        await _shared_cache.aclose()
