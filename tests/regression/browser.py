@@ -22,7 +22,11 @@ class Browser(unittest.TestCase):
     def setUpClass(cls):
         cls.playwright = sync_playwright().start()
         cls.addClassCleanup(cls.playwright.stop)
-        cls.browser = cls.playwright.chromium.launch(args=["--no-sandbox"])
+        launch_kwargs = {"args": ["--no-sandbox"]}
+        chrome_path = os.environ.get("PLAYWRIGHT_CHROME_PATH", "").strip()
+        if chrome_path:
+            launch_kwargs["executable_path"] = chrome_path
+        cls.browser = cls.playwright.chromium.launch(**launch_kwargs)
         cls.addClassCleanup(cls.browser.close)
 
     def setUp(self):
@@ -37,8 +41,11 @@ class Browser(unittest.TestCase):
         self.mcp_enabled = False
         self.workspace_guest = False
         self.missing_valuation = False
+        self.empty_portfolio = False
         self.fund_period_fixture = False
         self.fund_period_saved = False
+        self.two_funds_fixture = False
+        self.second_fund_saved = False
         self.trade_keys = []
         self.trade_payloads = []
         self.sync_keys = []
@@ -94,6 +101,41 @@ class Browser(unittest.TestCase):
                                       "model_configured": True, "mcp_enabled": self.mcp_enabled},
             "/api/mcp/token": {"token": "mcp-browser-fixture", "expires_at": 2000000000},
         }
+        if self.empty_portfolio and path == "/api/portfolio" and method == "GET":
+            return route.fulfill(json={"holdings": [], "summary": {}})
+        if self.two_funds_fixture and path == "/api/portfolio" and method == "GET":
+            second_profit = 20 if self.second_fund_saved else None
+            return route.fulfill(json={
+                "holdings": [
+                    {
+                        "id": 2, "code": "000001", "name": "移动端验收基金甲", "type": "fund", "market": {},
+                        "holding_amount": 110, "valuation_status": "available", "quote_status": "available",
+                        "quote_source": "eastmoney", "current_value": 110, "total_profit": 10,
+                        "fund_nav_date": "2026-11-26", "fund_previous_nav_date": "2026-11-25",
+                        "day_profit": 10,
+                    },
+                    {
+                        "id": 3, "code": "000002",
+                        "name": "超长基金名称验收全球均衡配置人民币交易型开放式指数证券投资基金联接基金",
+                        "type": "fund", "market": {},
+                        "holding_amount": 220, "valuation_status": "available", "quote_status": "available",
+                        "quote_source": "eastmoney", "current_value": 220, "total_profit": 35,
+                        "fund_nav_date": "2026-11-25", "fund_previous_nav_date": "2026-11-24",
+                        "day_profit": second_profit,
+                    },
+                ],
+                "summary": {
+                    "total_assets": 330, "total_cost": 300, "total_profit": 30, "fund_assets": 330,
+                    "today_profit": None, "fund_daily_missing_count": 0 if self.second_fund_saved else 1,
+                    "fund_daily_by_date": [
+                        {"nav_date": "2026-11-26", "profit": 10, "missing_count": 1, "incomplete": True},
+                        {"nav_date": "2026-11-25", "profit": second_profit, "missing_count": 1, "incomplete": True},
+                    ],
+                },
+            })
+        if self.two_funds_fixture and path == "/api/portfolio/3/fund-period" and method == "PUT":
+            self.second_fund_saved = True
+            return route.fulfill(json={"ok": True})
         if self.fund_period_fixture and path == "/api/portfolio" and method == "GET":
             profit = 10 if self.fund_period_saved else None
             return route.fulfill(json={
@@ -359,7 +401,7 @@ class Browser(unittest.TestCase):
         expect(self.page.get_by_text("回归银行")).to_be_visible()
         self.page.get_by_text("多因子条件选股器", exact=True).click()
         with self.page.expect_request("**/api/strategy/screen?*"):
-            self.page.get_by_text("低估蓝筹红利", exact=True).click()
+            self.page.get_by_text("低估蓝筹价值", exact=True).click()
         expect(self.page.get_by_text("回归银行")).to_be_visible()
         self.page.get_by_text("综合评分", exact=True).click()
         with self.page.expect_request(lambda request: "/api/strategy/screen?" in request.url
@@ -508,6 +550,72 @@ class Browser(unittest.TestCase):
         }
         expect(panel.get_by_text("+¥10.00", exact=True)).to_be_visible()
         expect(panel.get_by_text(re.compile("不完整，1 只"))).to_be_visible()
+
+    def test_empty_portfolio_defers_echarts_and_uses_local_fonts(self):
+        requested = []
+        self.empty_portfolio = True
+        self.page.on("request", lambda req: requested.append(req.url))
+        self.visit("/portfolio", "持仓总览")
+        expect(self.page.get_by_text("开始构建你的专属投研资产组合", exact=True)).to_be_visible()
+        self.assertFalse(any("/assets/echarts-" in url for url in requested), requested)
+        self.assertFalse(any("fonts.googleapis.com" in url or "fonts.gstatic.com" in url for url in requested), requested)
+        # Verify local @font-face declarations exist in loaded stylesheets
+        local_fonts = self.page.evaluate("""() => {
+            const urls = [];
+            for (const sheet of document.styleSheets) {
+                let rules;
+                try { rules = sheet.cssRules; } catch { continue; }
+                for (const rule of rules) {
+                    if (rule instanceof CSSFontFaceRule) urls.push(rule.style.getPropertyValue('src'));
+                }
+            }
+            return urls;
+        }""")
+        self.assertTrue(any("inter-latin" in src and ".woff2" in src for src in local_fonts), local_fonts)
+        self.assertTrue(any("jetbrains-mono-latin" in src and ".woff2" in src for src in local_fonts), local_fonts)
+
+    def test_mobile_login_portfolio_and_second_fund_evidence(self):
+        for width in (320, 390, 430):
+            with self.subTest(width=width):
+                self.workspace_guest = True
+                self.two_funds_fixture = True
+                self.second_fund_saved = False
+                with self.browser.new_context(
+                    viewport={"width": width, "height": 844}, is_mobile=True, has_touch=True,
+                ) as ctx:
+                    ctx.route("**/*", self.handle)
+                    page = ctx.new_page()
+                    page.set_default_timeout(5000)
+                    page.goto(BASE + "/?action=login", wait_until="domcontentloaded")
+                    login = page.get_by_role("dialog", name="登录个人工作台")
+                    login.get_by_label("邮箱或用户名").fill("mobile@example.com")
+                    login.get_by_label("密码", exact=True).fill("fixture-password")
+                    login.get_by_role("button", name=re.compile(r"^登\s*录$")).tap()
+                    expect(page.get_by_role("heading", name="持仓总览", exact=True)).to_be_visible()
+                    card = page.get_by_test_id("fund-card-000002")
+                    expect(card.get_by_text("¥220.00", exact=True)).to_be_visible()
+                    expect(card.get_by_text("2026-11-25", exact=True)).to_be_visible()
+                    doc_width = page.evaluate("document.documentElement.scrollWidth")
+                    self.assertEqual(doc_width, width, f"Horizontal overflow at {width}px: {doc_width}px")
+                    button = card.get_by_role("button", name="收益依据", exact=True)
+                    button.tap()
+                    dialog = page.get_by_role("dialog", name=re.compile("基金收益依据 · 超长基金名称"))
+                    expect(dialog.get_by_text("000002", exact=True)).to_be_visible()
+                    expect(dialog.get_by_text("2026-11-24 至 2026-11-25")).to_be_visible()
+                    amount = dialog.get_by_label("期末金额（元）")
+                    amount.tap()
+                    expect(amount).to_have_attribute("inputmode", "decimal")
+                    page.set_viewport_size({"width": width, "height": 440})
+                    amount.fill("220")
+                    dialog.get_by_role("checkbox").check()
+                    save = dialog.get_by_role("button", name="保存收益依据")
+                    expect(save).to_be_in_viewport()
+                    with page.expect_request("**/api/portfolio/3/fund-period") as saved:
+                        save.tap()
+                    self.assertEqual(saved.value.post_data_json["amount"], 220)
+                    expect(dialog).not_to_be_visible()
+                    page.set_viewport_size({"width": width, "height": 844})
+                    expect(card.get_by_text("+¥20.00", exact=True)).to_be_visible()
 
     def test_ui06_assistant_sign_in_and_sse(self):
         self.authenticated = False

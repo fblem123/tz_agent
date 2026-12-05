@@ -155,6 +155,7 @@ export interface ScreenFilters {
   change_max?: Amount
   turnover_min?: Amount
   turnover_max?: Amount
+  vol_ratio_min?: Amount
 }
 
 export interface ScreenSettings extends ScreenFilters {
@@ -194,6 +195,7 @@ export interface ScreenStock extends MarketIndex {
 export interface ScreenResult {
   algorithm: string
   source: string
+  universe_size?: number
   stocks: ScreenStock[]
   total: number
 }
@@ -201,6 +203,7 @@ export interface ScreenResult {
 export interface DailyRecommendations {
   algorithm: string
   source: string
+  universe_size?: number
   date: string
   recommendations: ScreenStock[]
 }
@@ -230,8 +233,12 @@ export interface StockAnalysis extends Quote {
   ma20?: Amount[]
   today_flow?: Amount
   five_day_flow?: Amount
-  score?: number
-  position?: number
+  flow_estimated?: boolean
+  data_status?: 'complete' | 'partial' | 'unavailable'
+  missing_data?: string[]
+  kline_adjust?: 'qfq' | 'raw' | null
+  score?: number | null
+  position?: number | null
   suggestion?: string
   signals?: { label: string; value: string; color: string }[]
 }
@@ -249,7 +256,9 @@ export interface FundAnalysis {
   fund?: Quote
   history?: FundHistory[]
   avg_nav_5d?: Amount
-  score?: number
+  data_status?: 'complete' | 'partial' | 'unavailable'
+  missing_data?: string[]
+  score?: number | null
   suggestion?: string
 }
 

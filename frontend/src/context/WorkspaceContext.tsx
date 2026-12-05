@@ -54,8 +54,11 @@ function useWorkspaceState() {
     })
   }, [])
 
-  const refreshQuotes = useCallback(() => {
+  const markQuoteRefreshed = useCallback(() => {
     setLastRefresh(new Date())
+  }, [])
+
+  const refreshQuotes = useCallback(() => {
     setQuoteRefreshTick((tick) => tick + 1)
   }, [])
 
@@ -117,6 +120,7 @@ function useWorkspaceState() {
     refreshTick,
     quoteRefreshTick,
     lastRefresh,
+    markQuoteRefreshed,
     autoRefresh,
     setAutoRefresh,
     triggerRefresh,

@@ -30,7 +30,7 @@ import AssetAutoComplete from '../components/AssetAutoComplete'
 const { Option } = Select
 
 export default function Watchlist() {
-  const { quoteRefreshTick, openAnalysis, openQuickTrade } = useWorkspace()
+  const { quoteRefreshTick, openAnalysis, openQuickTrade, markQuoteRefreshed } = useWorkspace()
   const [data, setData] = useState<WatchItem[]>([])
   const [loading, setLoading] = useState(false)
   const [typeFilter, setTypeFilter] = useState('all')
@@ -47,7 +47,10 @@ export default function Watchlist() {
     if (!silent) setLoading(true)
     try {
       const res = await watchApi.list()
-      if (request === latestRequest.current) setData(res.data || [])
+      if (request === latestRequest.current) {
+        setData(res.data || [])
+        markQuoteRefreshed()
+      }
     } catch {
       message.error('获取自选列表失败')
     } finally {
@@ -76,9 +79,13 @@ export default function Watchlist() {
   }
 
   const handleDelete = async (id: number) => {
-    await watchApi.remove(id)
-    message.success('已移出自选')
-    load()
+    try {
+      await watchApi.remove(id)
+      message.success('已移出自选')
+      load()
+    } catch (e) {
+      message.error(apiErrorMessage(e, '移除自选失败'))
+    }
   }
 
   const filteredData = useMemo(() => {
@@ -116,12 +123,12 @@ export default function Watchlist() {
       width: 125,
       render: (_, r) => {
         const m = r.market || {}
-        const val = r.type === 'fund' ? m.est_nav || m.nav : m.price
+        const val = r.type === 'fund' ? (m.nav ?? m.est_nav) : m.price
         const pct = r.type === 'fund' ? m.est_change_pct : m.change_pct
         const cls = (pct || 0) > 0 ? 'text-up' : (pct || 0) < 0 ? 'text-down' : ''
         return (
           <span className={`num-mono ${cls}`} style={{ fontWeight: 700, fontSize: 14.5 }}>
-            {val ? Number(val).toFixed(r.type === 'fund' ? 4 : 2) : '--'}
+            {val != null ? Number(val).toFixed(r.type === 'fund' ? 4 : 2) : '--'}
           </span>
         )
       },
@@ -178,7 +185,7 @@ export default function Watchlist() {
       render: (_, r) => {
         const m = r.market || {}
         if (r.type === 'fund') {
-          return <span className="num-mono text-muted">单位净值 {m.nav ? Number(m.nav).toFixed(4) : '--'}</span>
+          return <span className="num-mono text-muted">单位净值 {m.nav != null ? Number(m.nav).toFixed(4) : '--'}</span>
         }
         return (
           <div>

@@ -1,7 +1,7 @@
 import type { Dayjs } from 'dayjs'
 import type { EChartsOption } from 'echarts'
 import type { Holding, HoldingInput } from '../api/types'
-import { useState, useMemo } from 'react'
+import { lazy, Suspense, useState, useMemo } from 'react'
 import {
   Grid,
   Button,
@@ -17,7 +17,7 @@ import {
   Segmented,
 } from 'antd'
 import dayjs from 'dayjs'
-import ReactECharts from 'echarts-for-react'
+const ReactECharts = lazy(() => import('echarts-for-react'))
 import {
   PlusOutlined,
   DownloadOutlined,
@@ -112,9 +112,13 @@ export default function Portfolio() {
   }
 
   const handleDelete = async (id: number) => {
-    await portfolioApi.remove(id)
-    message.success('持仓已删除')
-    load()
+    try {
+      await portfolioApi.remove(id)
+      message.success('持仓已删除')
+      load()
+    } catch (e) {
+      message.error(apiErrorMessage(e, '删除持仓失败'))
+    }
   }
 
   const handleExport = async () => {
@@ -429,12 +433,20 @@ export default function Portfolio() {
         >
           <div className="surface-card" style={{ padding: '14px 18px 8px' }}>
             <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 4 }}>重仓与仓位结构分布</div>
-            {allocationOption && <ReactECharts option={allocationOption} style={{ height: 210 }} notMerge />}
+            {allocationOption && (
+              <Suspense fallback={<div style={{ height: 210 }} />}>
+                <ReactECharts option={allocationOption} style={{ height: 210 }} notMerge />
+              </Suspense>
+            )}
           </div>
 
           <div className="surface-card" style={{ padding: '14px 18px 8px' }}>
             <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 4 }}>持仓累计盈亏贡献排行（元）</div>
-            {pnlBarOption && <ReactECharts option={pnlBarOption} style={{ height: 210 }} notMerge />}
+            {pnlBarOption && (
+              <Suspense fallback={<div style={{ height: 210 }} />}>
+                <ReactECharts option={pnlBarOption} style={{ height: 210 }} notMerge />
+              </Suspense>
+            )}
           </div>
         </div>
       )}
