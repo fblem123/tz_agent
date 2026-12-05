@@ -21,6 +21,32 @@ from shared.generation import (
 )
 
 
+def _extract_payload_texts(payload):
+    texts = []
+    instructions = payload.get("instructions")
+    if isinstance(instructions, str):
+        texts.append(instructions)
+    for item in payload.get("messages", []):
+        if isinstance(item, dict) and isinstance(item.get("content"), str):
+            texts.append(item["content"])
+    raw_input = payload.get("input")
+    if isinstance(raw_input, str):
+        texts.append(raw_input)
+    elif isinstance(raw_input, list):
+        for item in raw_input:
+            if isinstance(item, str):
+                texts.append(item)
+            elif isinstance(item, dict):
+                content = item.get("content")
+                if isinstance(content, str):
+                    texts.append(content)
+                elif isinstance(content, list):
+                    for part in content:
+                        if isinstance(part, dict) and isinstance(part.get("text"), str):
+                            texts.append(part["text"])
+    return texts
+
+
 def protect_model_context(payload):
     """Block known deployment secrets and private-key blocks before egress."""
     secrets = [os.getenv(name, "") for name in (
@@ -34,8 +60,7 @@ def protect_model_context(payload):
                 secrets.extend((password, unquote(password)))
         except ValueError:
             continue
-    texts = [item["content"] for item in payload.get("messages", [])]
-    texts.extend(payload.get("input", []))
+    texts = _extract_payload_texts(payload)
     if any(
         any(len(secret) >= 8 and secret in content for secret in secrets)
         or re.search(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----", content)

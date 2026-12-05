@@ -19,9 +19,10 @@
 | --- | --- | --- |
 | `deepseek_chat` | DeepSeek Chat Completions 完整地址，例如 `https://api.deepseek.com/chat/completions` | API Key |
 | `openai_chat` | 兼容严格 JSON Schema 的 Chat Completions 完整 POST 地址 | API Key |
+| `openai_responses` | 兼容 OpenAI Responses API（`/v1/responses`）的完整 POST 地址，支持可选 `AI_MODEL_REASONING_EFFORT` | API Key |
 | `ollama` | Ollama 原生 `/api/chat` 完整地址，例如同一网络命名空间中的 `http://127.0.0.1:11434/api/chat` | 回环地址可省略密钥，远端使用 HTTPS 和网关凭据 |
 
-同时设置 `AI_MODEL_NAME` 和必要的 `AI_MODEL_API_KEY`，重启后端生效。旧环境省略 `AI_MODEL_PROVIDER` 时，DeepSeek 官方域名继续自动选择 DeepSeek，其余地址选兼容适配器。启动会校验配置并记录具体缺项。配置无效时，助手页面会在登录后显示原因，账本服务继续提供服务。
+同时设置 `AI_MODEL_NAME` 和必要的 `AI_MODEL_API_KEY`，重启后端生效。省略 `AI_MODEL_PROVIDER` 时，路径以 `/responses` 结尾自动选择 `openai_responses`，DeepSeek 官方域名自动选择 `deepseek_chat`，其余地址选兼容 `openai_chat` 适配器。启动会校验配置并记录具体缺项。配置无效时，助手页面会在登录后显示原因，账本服务继续提供服务。
 
 模型调用的总超时包含排队、请求和重试等待。仅连接尚未建立或收到 429 时尝试重试。鉴权失败、请求超时、返回无效结构和上游服务错误直接上报。API 区分鉴权、限流、超时、服务异常和无效响应。已有预算、用量和脱敏逻辑覆盖各适配器。
 

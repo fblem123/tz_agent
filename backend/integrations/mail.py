@@ -1,4 +1,5 @@
 """Send workspace verification mail over authenticated, encrypted SMTP."""
+import logging
 import os
 import smtplib
 import ssl
@@ -9,6 +10,7 @@ from threading import BoundedSemaphore
 from email_validator import EmailNotValidError, validate_email
 from shared.errors import ApplicationError
 
+logger = logging.getLogger(__name__)
 mail_slots = BoundedSemaphore(2)
 
 
@@ -34,7 +36,8 @@ class MailSettings:
         username = os.getenv("WORKSPACE_SMTP_USERNAME", "").strip()
         password = os.getenv("WORKSPACE_SMTP_PASSWORD", "")
         try:
-            port = int(os.getenv("WORKSPACE_SMTP_PORT") or (465 if mode == "ssl" else 587))
+            raw_port = os.getenv("WORKSPACE_SMTP_PORT", "").strip()
+            port = int(raw_port or (465 if mode == "ssl" else 587))
             sender = normalize_email(os.getenv("WORKSPACE_SMTP_FROM", ""))
             if not (host and username and password and mode in ("starttls", "ssl") and 1 <= port <= 65535):
                 raise ValueError
@@ -63,7 +66,14 @@ def send_verification_code(settings, address, code, *, reset=False):
                 smtp.starttls(context=tls)
             smtp.login(settings.username, settings.password)
             smtp.send_message(message)
-    except (OSError, smtplib.SMTPException, ValueError):
+    except (OSError, smtplib.SMTPException, ValueError) as exc:
+        logger.warning(
+            "邮箱验证码发送失败（host=%s port=%s mode=%s error=%s）",
+            settings.host,
+            settings.port,
+            settings.mode,
+            type(exc).__name__,
+        )
         raise ApplicationError(503, "验证码暂时发送失败，请稍后重试。") from None
     finally:
         mail_slots.release()
