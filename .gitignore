@@ -32,3 +32,5 @@ frontend/dist/
 /backups/
 
 .venv-mcp/
+.venv-review/
+artifacts/

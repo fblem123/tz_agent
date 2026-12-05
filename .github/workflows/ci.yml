@@ -2,9 +2,14 @@ name: CI
 
 on:
   pull_request:
+  workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, 'fix/**']
     tags: ['v*']
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -14,6 +19,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -25,11 +32,12 @@ jobs:
         env:
           PYTHON_BIN: python
         run: bash tests/regression/run.sh
-      - name: Run market contract tests
+      - name: Run market contract and v30 rollback compatibility tests
         run: |
           PYTHONPATH=collector:collector/backend:backend:. \
             python -m unittest collector.market_service.test_market_data -v
           PYTHONPATH=backend:. python tests/regression/market_batch_contract.py
+          python tests/regression/v30_compat.py
 
   frontend:
     runs-on: ubuntu-latest

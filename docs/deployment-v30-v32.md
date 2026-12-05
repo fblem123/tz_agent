@@ -161,7 +161,7 @@ bash tests/regression/run_acceptance.sh
 
 行情接入异常但后端正常时，把后端读取模式切回已经验证的 `legacy`，保留行情栈供诊断。切换后重建或重启后端，并确认没有 service 模式下的旧路径兜底。
 
-后端本身异常时，停止候选 API，恢复 v30 API 镜像、v30 配置和对应 Caddy 路由。数据库回退前确认 v30 能兼容已执行的迁移。回退完成后检查：
+后端本身异常时，停止候选 API，恢复 v30 API 镜像、v30 配置和对应 Caddy 路由。数据库回退前确认 v30 能兼容已执行的迁移（可在迁移后的测试库或只读恢复副本上执行 `V30_COMPAT_PG_URL='postgresql+psycopg://...' python tests/regression/v30_compat.py` 验证 v30 启动与读取兼容；注意若 v32 已对当日同步交易执行过撤销，回退到不识别 `trade_ledger_events` 的 v30 后，该标的当日收益会安全显示为暂缺而非伪造数值）。回退完成后检查：
 
 ```bash
 curl -fsS https://your-domain/health

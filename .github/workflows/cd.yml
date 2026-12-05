@@ -55,11 +55,11 @@ jobs:
           context: .
           file: collector/Dockerfile
           push: ${{ inputs.publish }}
-          tags: ${{ steps.names.outputs.market }}:sha-${{ github.sha }}
+          tags: ${{ steps.names.outputs.market }}:${{ steps.meta-api.outputs.version }}
           labels: org.opencontainers.image.revision=${{ github.sha }}
       - uses: docker/build-push-action@v6
         with:
           context: ./frontend
           push: ${{ inputs.publish }}
-          tags: ${{ steps.names.outputs.web }}:sha-${{ github.sha }}
+          tags: ${{ steps.names.outputs.web }}:${{ steps.meta-api.outputs.version }}
           labels: org.opencontainers.image.revision=${{ github.sha }}
