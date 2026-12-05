@@ -1,13 +1,3 @@
-:80 {
-    @domain host agentzc.online
-    handle @domain {
-        redir https://agentzc.online{uri} permanent
-    }
-    handle {
-        abort
-    }
-}
-
 agentzc.online {
     route {
         header X-Tzagent-Release {$TZAGENT_RELEASE:local}
