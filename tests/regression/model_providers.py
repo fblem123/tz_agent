@@ -13,7 +13,9 @@ from pydantic import BaseModel
 
 from features.telemetry.metrics import logger
 from integrations.model.providers import ModelConfig, configured_generator
-from shared.generation import GenerationRequest, ModelAuthError, ModelRateLimit, ModelTimeout, ModelUnavailable
+from shared.generation import (
+    GenerationRequest, ModelAuthError, ModelError, ModelRateLimit, ModelTimeout, ModelUnavailable,
+)
 
 
 class Output(BaseModel):
@@ -25,6 +27,61 @@ async def main():
 
     async def receive(request):
         payload = await request.json()
+        if request.path == "/v1/responses":
+            key = payload["input"]
+            attempts[key] += 1
+            assert request.headers["Authorization"] == "Bearer fixture-token"
+            assert payload["store"] is False
+            assert payload["max_output_tokens"] == 32
+            fmt = payload["text"]["format"]
+            assert fmt["type"] == "json_schema" and fmt["name"] == "sample" and fmt["strict"] is True
+            assert fmt["schema"]["additionalProperties"] is False
+            assert fmt["schema"]["required"] == ["value"]
+            if key == "responses_reasoning":
+                assert payload["instructions"] == "strict json"
+                assert payload["reasoning"] == {"effort": "low"}
+                return web.json_response({
+                    "id": "resp_1",
+                    "status": "completed",
+                    "output": [
+                        {"type": "reasoning", "summary": []},
+                        {
+                            "type": "message",
+                            "role": "assistant",
+                            "content": [{"type": "output_text", "text": '{"value":11}'}],
+                        },
+                    ],
+                    "usage": {"input_tokens": 12, "output_tokens": 5, "total_tokens": 17},
+                })
+            if key == "responses_incomplete":
+                return web.json_response({
+                    "id": "resp_2",
+                    "status": "incomplete",
+                    "incomplete_details": {"reason": "max_output_tokens"},
+                    "output": [
+                        {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": '{"value":'}]},
+                    ],
+                })
+            if key == "responses_refusal":
+                return web.json_response({
+                    "id": "resp_3",
+                    "status": "completed",
+                    "output": [
+                        {"type": "message", "role": "assistant", "content": [{"type": "refusal", "refusal": "nope"}]},
+                    ],
+                })
+            if key == "responses_failed":
+                return web.json_response({"id": "resp_4", "status": "failed", "error": {"message": "boom"}})
+            assert "instructions" not in payload
+            assert "reasoning" not in payload
+            return web.json_response({
+                "id": "resp_0",
+                "status": "completed",
+                "output": [
+                    {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": '{"value":9}'}]},
+                ],
+                "usage": {"input_tokens": 8, "output_tokens": 4, "total_tokens": 12},
+            })
         key = payload["messages"][1]["content"]
         attempts[key] += 1
         if request.path == "/api/chat":
@@ -84,6 +141,55 @@ async def main():
             with patch.dict(os.environ, {"AI_MODEL_PROVIDER": "", "AI_MODEL_URL": "https://api.deepseek.com/chat/completions",
                                          "AI_MODEL_NAME": "deepseek-v4-pro", "AI_MODEL_API_KEY": "fixture-token"}):
                 assert ModelConfig.load().provider == "deepseek_chat"
+            with patch.dict(os.environ, {
+                "AI_MODEL_PROVIDER": "", "AI_MODEL_URL": base + "/v1/responses",
+                "AI_MODEL_NAME": "gpt-5-mini", "AI_MODEL_API_KEY": "fixture-token",
+                "AI_MODEL_REASONING_EFFORT": "",
+            }):
+                responses_auto, error = configured_generator(session)
+                assert error is None and responses_auto.config.provider == "openai_responses"
+                assert (await responses_auto.generate(GenerationRequest("", "responses_plain", Output, "sample", 32))).value == 9
+                for bad_key in ("responses_incomplete", "responses_refusal", "responses_failed"):
+                    try:
+                        await responses_auto.generate(GenerationRequest("", bad_key, Output, "sample", 32))
+                    except ModelError:
+                        pass
+                    else:
+                        raise AssertionError(f"Expected ModelError for {bad_key}")
+                # Verify secret-egress protection covers Responses API string input and instructions
+                for secret_req in (
+                    GenerationRequest("", "leak fixture-token here", Output, "sample", 32),
+                    GenerationRequest("leak fixture-token here", "safe", Output, "sample", 32),
+                ):
+                    try:
+                        await responses_auto.generate(secret_req)
+                    except ModelError:
+                        pass
+                    else:
+                        raise AssertionError("Responses API failed to block secret egress")
+            with patch.dict(os.environ, {
+                "AI_MODEL_PROVIDER": "openai_responses", "AI_MODEL_URL": base + "/v1/responses",
+                "AI_MODEL_NAME": "gpt-5-mini", "AI_MODEL_API_KEY": "fixture-token",
+                "AI_MODEL_REASONING_EFFORT": "low",
+            }):
+                responses_explicit, error = configured_generator(session)
+                assert error is None and responses_explicit.config.reasoning_effort == "low"
+                assert (await responses_explicit.generate(
+                    GenerationRequest("strict json", "responses_reasoning", Output, "sample", 32)
+                )).value == 11
+            with patch.dict(os.environ, {
+                "AI_MODEL_PROVIDER": "openai_responses", "AI_MODEL_URL": base + "/v1/chat/completions",
+                "AI_MODEL_NAME": "gpt-5-mini", "AI_MODEL_API_KEY": "fixture-token",
+            }):
+                adapter, reason = configured_generator(session)
+                assert adapter is None and "/responses" in reason
+            with patch.dict(os.environ, {
+                "AI_MODEL_PROVIDER": "openai_responses", "AI_MODEL_URL": base + "/v1/responses",
+                "AI_MODEL_NAME": "gpt-5-mini", "AI_MODEL_API_KEY": "fixture-token",
+                "AI_MODEL_REASONING_EFFORT": "turbo",
+            }):
+                adapter, reason = configured_generator(session)
+                assert adapter is None and "AI_MODEL_REASONING_EFFORT" in reason
     finally:
         await runner.cleanup()
 
@@ -97,8 +203,17 @@ finally:
     logger.removeHandler(handler)
 events = [json.loads(line) for line in log.getvalue().splitlines()]
 assert any(row["event"] == "model_request" and row["provider"] == "ollama" for row in events)
+assert any(
+    row["event"] == "model_request"
+    and row["provider"] == "openai_responses"
+    and row["input_tokens"] == 12
+    and row["output_tokens"] == 5
+    and row["total_tokens"] == 17
+    for row in events
+)
+assert any(row["event"] == "model_context_rejected" for row in events)
 assert any(row["provider"] == "openai_chat" and row["error_type"] == "model_auth" for row in events)
 assert any(row["provider"] == "openai_chat" and row["error_type"] == "model_rate_limited" for row in events)
 assert any(row["provider"] == "openai_chat" and row["error_type"] == "model_timeout" for row in events)
 assert "fixture-token" not in log.getvalue() and "rate_then_success" not in log.getvalue()
-print("PASS provider selection, native Ollama payload, error classification and bounded retries")
+print("PASS provider selection, Responses API, native Ollama payload, error classification and bounded retries")

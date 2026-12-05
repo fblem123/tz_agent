@@ -14,16 +14,19 @@
 | `AI_SESSION_SECURE` | true | 可选，单账本助手 Cookie 的 Secure 标志，本机 HTTP 可设 false |
 | `AI_INDUSTRY_MAP_PATH` | 空 | 可选，资产到行业的 JSON 文件，容器需挂载 |
 | `VERIFY_SSL` | true | 可选，校验行情客户端的 TLS 证书，由直接启动或生产配置传入 |
+| `EASTMONEY_SEARCH_TOKEN` | 空 | 可选，东方财富搜索建议接口参数，由部署环境注入，避免写入源码 |
+| `EASTMONEY_CLIST_UT` | 空 | 可选，东方财富选股榜单接口参数，由部署环境注入，避免写入源码 |
 | `HTTP_PROXY、HTTPS_PROXY、NO_PROXY` | 系统环境 | 可选，行情 HTTP 客户端读取标准代理配置 |
 
 ## 模型
 
 | 变量 | 默认值 | 何时必填及用途 |
 | --- | --- | --- |
-| `AI_MODEL_PROVIDER` | 空，按地址自动选择 DeepSeek 或兼容 Chat Completions | 可选，推荐显式指定 deepseek_chat、openai_chat 或 ollama，Ollama 必须显式选择 |
+| `AI_MODEL_PROVIDER` | 空，按地址自动选择 Responses API（`/responses`）、DeepSeek 或兼容 Chat Completions | 可选，推荐显式指定 deepseek_chat、openai_chat、openai_responses 或 ollama，Ollama 必须显式选择 |
 | `AI_MODEL_URL` | 空 | 启用模型时必填，完整 POST 地址，允许 HTTPS 或回环 HTTP |
 | `AI_MODEL_NAME` | 空 | 启用模型时必填，供应商支持的模型名 |
 | `AI_MODEL_API_KEY` | 空 | 启用模型时必填，本机回环 Ollama 例外 |
+| `AI_MODEL_REASONING_EFFORT` | 空 | 可选，仅 `openai_responses` 生效，支持 `none`、`minimal`、`low`、`medium`、`high` |
 | `AI_MODEL_TIMEOUT` | 10 | 可选，1–30 秒，包含排队、请求和重试等待 |
 | `AI_MODEL_RETRIES` | 1 | 可选，0–2 次，仅连接尚未建立或收到 429 时重试 |
 | `AI_MODEL_CONCURRENCY` | 2 | 可选，1–16，每进程模型并发数 |

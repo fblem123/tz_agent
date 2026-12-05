@@ -4,23 +4,25 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from contextlib import closing
 from pathlib import Path
 
 
 with tempfile.TemporaryDirectory() as tmp:
     db = Path(tmp) / "ledger.db"
-    with sqlite3.connect(db) as conn:
-        conn.executescript("""
-            CREATE TABLE holdings (type, code, shares, holding_amount);
-            CREATE TABLE transactions (type, code, action, shares, amount, price, fee, date, sync_portfolio);
-            CREATE TABLE watchlist (type, code);
-            INSERT INTO holdings VALUES ('stock', '600036', 12, NULL), ('fund', '000001', NULL, 50),
-                                        ('unknown', 'invalid', NULL, NULL);
-            INSERT INTO transactions VALUES ('stock','sh600036','buy',5,50,10,0,'2025-01-02',1),
-                                            ('stock','600036.SH','buy',5,50,10,0,'2025-01-02',1),
-                                            ('stock','sh600900','invalid','bad',NULL,NULL,0,'2025-01-02',1);
-            INSERT INTO watchlist VALUES ('unknown', 'invalid');
-        """)
+    with closing(sqlite3.connect(db)) as conn:
+        with conn:
+            conn.executescript("""
+                CREATE TABLE holdings (type, code, shares, holding_amount);
+                CREATE TABLE transactions (type, code, action, shares, amount, price, fee, date, sync_portfolio);
+                CREATE TABLE watchlist (type, code);
+                INSERT INTO holdings VALUES ('stock', '600036', 12, NULL), ('fund', '000001', NULL, 50),
+                                            ('unknown', 'invalid', NULL, NULL);
+                INSERT INTO transactions VALUES ('stock','sh600036','buy',5,50,10,0,'2025-01-02',1),
+                                                ('stock','600036.SH','buy',5,50,10,0,'2025-01-02',1),
+                                                ('stock','sh600900','invalid','bad',NULL,NULL,0,'2025-01-02',1);
+                INSERT INTO watchlist VALUES ('unknown', 'invalid');
+            """)
     before = db.read_bytes()
     script = Path(__file__).resolve().parents[2] / "scripts" / "audit_ledger.py"
     data = json.loads(subprocess.check_output([sys.executable, str(script), "--sqlite", str(db)]))

@@ -1,5 +1,5 @@
 import type { Amount, AssetType } from '../api/types'
-import React, { useState, useRef } from 'react'
+import React, { useEffect, useState, useRef } from 'react'
 import { AutoComplete, Spin } from 'antd'
 import { watchApi, marketApi } from '../api/client'
 
@@ -33,18 +33,49 @@ export default function AssetAutoComplete({
   const [options, setOptions] = useState<AssetOption[]>([])
   const [fetching, setFetching] = useState(false)
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const searchSeqRef = useRef(0)
+  const quoteSeqRef = useRef(0)
+  const latestTypeRef = useRef<AssetType>(assetType)
+  const latestValueRef = useRef(value || '')
+  const mountedRef = useRef(true)
+
+  latestTypeRef.current = assetType
+  latestValueRef.current = (value || '').trim()
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      if (timerRef.current) clearTimeout(timerRef.current)
+      searchSeqRef.current += 1
+      quoteSeqRef.current += 1
+    }
+  }, [])
+
+  useEffect(() => {
+    if (timerRef.current) clearTimeout(timerRef.current)
+    searchSeqRef.current += 1
+    quoteSeqRef.current += 1
+    setOptions([])
+    setFetching(false)
+  }, [assetType])
 
   const triggerSearch = (kw: string) => {
     if (timerRef.current) clearTimeout(timerRef.current)
+    const seq = ++searchSeqRef.current
+    const reqType = assetType
     const q = (kw || '').trim()
     if (!q) {
       setOptions([])
+      setFetching(false)
       return
     }
     timerRef.current = setTimeout(async () => {
+      if (!mountedRef.current || seq !== searchSeqRef.current || reqType !== latestTypeRef.current) return
       setFetching(true)
       try {
-        const res = await watchApi.search(q, assetType)
+        const res = await watchApi.search(q, reqType)
+        if (!mountedRef.current || seq !== searchSeqRef.current || reqType !== latestTypeRef.current) return
         const list = res.data || []
         setOptions(
           list.map((item) => ({
@@ -61,27 +92,38 @@ export default function AssetAutoComplete({
           }))
         )
       } catch {
-        setOptions([])
+        if (mountedRef.current && seq === searchSeqRef.current) {
+          setOptions([])
+        }
       } finally {
-        setFetching(false)
+        if (mountedRef.current && seq === searchSeqRef.current) {
+          setFetching(false)
+        }
       }
     }, 240)
   }
 
   const enrichQuote = async (code: string, fallbackName = '') => {
-    if (!code || !onSelectAsset) return
+    const trimmed = code.trim()
+    if (!trimmed || !onSelectAsset) return
+    const seq = ++quoteSeqRef.current
+    const reqType = assetType
     try {
-      const res = assetType === 'fund' ? await marketApi.fund(code) : await marketApi.stock(code)
+      const res = reqType === 'fund' ? await marketApi.fund(trimmed) : await marketApi.stock(trimmed)
+      if (!mountedRef.current || seq !== quoteSeqRef.current || reqType !== latestTypeRef.current) return
+      if (latestValueRef.current && latestValueRef.current.toLowerCase() !== trimmed.toLowerCase()) return
       const info = res.data || {}
-      const price = assetType === 'fund' ? info.est_nav || info.nav : info.price
+      const price = reqType === 'fund' ? (info.nav ?? info.est_nav) : info.price
       onSelectAsset({
-        code: info.code || code,
+        code: info.code || trimmed,
         name: info.name || fallbackName,
         price,
       })
     } catch {
+      if (!mountedRef.current || seq !== quoteSeqRef.current || reqType !== latestTypeRef.current) return
+      if (latestValueRef.current && latestValueRef.current.toLowerCase() !== trimmed.toLowerCase()) return
       if (fallbackName) {
-        onSelectAsset({ code, name: fallbackName, price: undefined })
+        onSelectAsset({ code: trimmed, name: fallbackName, price: undefined })
       }
     }
   }
@@ -92,15 +134,20 @@ export default function AssetAutoComplete({
       disabled={disabled}
       options={options}
       onSearch={triggerSearch}
-      onChange={(val) => onChange?.(val)}
-      onSelect={(val, option) => {
+      onChange={(val) => {
+        latestValueRef.current = (val || '').trim()
+        quoteSeqRef.current += 1
         onChange?.(val)
-        enrichQuote(val, option?.rawName)
+      }}
+      onSelect={(val, option) => {
+        latestValueRef.current = (val || '').trim()
+        onChange?.(val)
+        void enrichQuote(val, option?.rawName)
       }}
       onBlur={() => {
         const cur = (value || '').trim()
         if (cur.length >= 6) {
-          enrichQuote(cur)
+          void enrichQuote(cur)
         }
       }}
       placeholder={

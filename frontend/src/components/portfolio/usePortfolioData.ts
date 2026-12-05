@@ -5,7 +5,7 @@ import type { Portfolio } from '../../api/types'
 import { useWorkspace } from '../../context/WorkspaceContext'
 
 export function usePortfolioData() {
-  const { quoteRefreshTick } = useWorkspace()
+  const { quoteRefreshTick, markQuoteRefreshed } = useWorkspace()
   const [data, setData] = useState<Portfolio>({ holdings: [], summary: {} })
   const [loading, setLoading] = useState(false)
   const pending = useRef(false)
@@ -17,7 +17,10 @@ export function usePortfolioData() {
     if (!silent) setLoading(true)
     try {
       const res = await portfolioApi.list()
-      if (request === latestRequest.current) setData(res.data)
+      if (request === latestRequest.current) {
+        setData(res.data)
+        markQuoteRefreshed()
+      }
     } catch (e) {
       message.error('获取持仓失败: ' + (apiErrorMessage(e)))
     } finally {
@@ -26,7 +29,7 @@ export function usePortfolioData() {
         setLoading(false)
       }
     }
-  }, [])
+  }, [markQuoteRefreshed])
 
   useEffect(() => {
     void load(latestRequest.current > 0)

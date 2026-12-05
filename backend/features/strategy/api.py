@@ -31,10 +31,11 @@ async def screen_stocks(
     market_cap_max: FiniteFloat | None = Query(None),
     turnover_min: FiniteFloat | None = Query(None),
     turnover_max: FiniteFloat | None = Query(None),
+    vol_ratio_min: FiniteFloat | None = Query(None),
     algorithm: RankingAlgorithm = DEFAULT_ALGORITHM,
 ):
     return await service.screen_stocks(algorithm, pe_max, pb_max, roe_min, change_min, change_max,
-                                       market_cap_min, market_cap_max, turnover_min, turnover_max)
+                                       market_cap_min, market_cap_max, turnover_min, turnover_max, vol_ratio_min)
 
 
 @router.get("/daily")

@@ -1,7 +1,7 @@
 from fastapi import APIRouter, HTTPException
 
 from integrations.market.client import fetch_fund, fetch_market_indices, fetch_stock
-from shared.assets.codes import normalize_fund_code, normalize_stock_code
+from shared.assets.codes import classify_asset_code
 
 router = APIRouter(prefix="/api/market", tags=["market"])
 
@@ -13,7 +13,10 @@ async def get_indices():
 
 @router.get("/stock/{code}")
 async def get_stock(code: str):
-    data = await fetch_stock(normalize_stock_code(code))
+    norm, _ = classify_asset_code("stock", code)
+    if not norm:
+        raise HTTPException(422, "证券代码无效")
+    data = await fetch_stock(norm)
     if not data:
         raise HTTPException(404, "未获取到对应股票行情")
     return data
@@ -21,7 +24,10 @@ async def get_stock(code: str):
 
 @router.get("/fund/{code}")
 async def get_fund(code: str):
-    data = await fetch_fund(normalize_fund_code(code))
+    norm, _ = classify_asset_code("fund", code)
+    if not norm:
+        raise HTTPException(422, "基金代码无效")
+    data = await fetch_fund(norm)
     if not data:
         raise HTTPException(404, "未获取到对应基金估值")
     return data

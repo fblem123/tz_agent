@@ -5,10 +5,10 @@ type Analysis = (
   | (FundAnalysis & { _type: 'fund'; price?: never })
   | (StockAnalysis & { _type: 'stock'; fund?: never })
 ) & { _name?: string | null }
-import { useEffect, useState, useMemo } from 'react'
-import { Drawer, Spin, Tag, Table, Empty, message, Button, Space, Segmented } from 'antd'
+import { lazy, Suspense, useEffect, useState, useMemo, useRef } from 'react'
+import { Alert, Drawer, Spin, Tag, Table, Empty, message, Button, Space, Segmented } from 'antd'
 import { StarOutlined, PlusCircleOutlined } from '@ant-design/icons'
-import ReactECharts from 'echarts-for-react'
+const ReactECharts = lazy(() => import('echarts-for-react'))
 import { apiErrorMessage, watchApi } from '../api/client'
 import { useWorkspace } from '../context/WorkspaceContext'
 import { ChangePill, DayRangeBar } from './Formatters'
@@ -22,45 +22,51 @@ const SIGNAL_DOT: Record<string, string> = {
 }
 
 export default function AnalysisDrawer() {
-  const { drawerTarget, closeAnalysis, openQuickTrade, isDark } = useWorkspace()
+  const { drawerTarget, closeAnalysis, openQuickTrade, isDark, refreshTick } = useWorkspace()
   const [loading, setLoading] = useState(false)
   const [analysis, setAnalysis] = useState<Analysis | null>(null)
   const [klineDays, setKlineDays] = useState(60)
   const [addingWatch, setAddingWatch] = useState(false)
+  const lastLoadedKey = useRef('')
 
   useEffect(() => {
     if (!drawerTarget) {
       setAnalysis(null)
+      lastLoadedKey.current = ''
       return
     }
     let cancelled = false
+    const targetKey = `${drawerTarget.type}:${drawerTarget.code}:${klineDays}`
+    const silent = lastLoadedKey.current === targetKey
     const run = async () => {
-      setLoading(true)
+      if (!silent) setLoading(true)
       try {
         if (drawerTarget.type === 'fund') {
           const res = await watchApi.fundAnalysis(drawerTarget.code)
           if (!cancelled) {
+            lastLoadedKey.current = targetKey
             setAnalysis({ ...res.data, _type: 'fund', _name: drawerTarget.name })
           }
         } else {
           const res = await watchApi.stockAnalysis(drawerTarget.code, klineDays)
           if (!cancelled) {
+            lastLoadedKey.current = targetKey
             setAnalysis({ ...res.data, _type: 'stock', _name: drawerTarget.name })
           }
         }
       } catch (e) {
-        if (!cancelled) {
+        if (!cancelled && !silent) {
           message.error(apiErrorMessage(e, '获取深度分析数据失败'))
         }
       } finally {
-        if (!cancelled) setLoading(false)
+        if (!cancelled && !silent) setLoading(false)
       }
     }
     run()
     return () => {
       cancelled = true
     }
-  }, [drawerTarget, klineDays])
+  }, [drawerTarget, klineDays, refreshTick])
 
   const handleQuickWatch = async () => {
     if (!drawerTarget) return
@@ -448,22 +454,20 @@ export default function AnalysisDrawer() {
               </div>
               <div className="quote-spec-item">
                 <span className="quote-spec-label">今日主力估算</span>
-                <span className={`quote-spec-val num-mono ${Number(analysis.today_flow) >= 0 ? 'text-up' : 'text-down'}`}>
-                  {Number(analysis.today_flow) >= 0 ? '+' : ''}
-                  {analysis.today_flow?.toFixed(2)}亿
+                <span className={`quote-spec-val num-mono ${analysis.today_flow != null ? (Number(analysis.today_flow) >= 0 ? 'text-up' : 'text-down') : ''}`}>
+                  {analysis.today_flow != null ? `${Number(analysis.today_flow) >= 0 ? '+' : ''}${analysis.today_flow.toFixed(2)}亿` : '--'}
                 </span>
               </div>
               <div className="quote-spec-item">
                 <span className="quote-spec-label">5日主力估算</span>
-                <span className={`quote-spec-val num-mono ${Number(analysis.five_day_flow) >= 0 ? 'text-up' : 'text-down'}`}>
-                  {Number(analysis.five_day_flow) >= 0 ? '+' : ''}
-                  {analysis.five_day_flow?.toFixed(2)}亿
+                <span className={`quote-spec-val num-mono ${analysis.five_day_flow != null ? (Number(analysis.five_day_flow) >= 0 ? 'text-up' : 'text-down') : ''}`}>
+                  {analysis.five_day_flow != null ? `${Number(analysis.five_day_flow) >= 0 ? '+' : ''}${analysis.five_day_flow.toFixed(2)}亿` : '--'}
                 </span>
               </div>
             </div>
 
             {/* 蜡烛 K 线 + 多周期切换 + 均线 + 成交量联动图 */}
-            {klineOption && (
+            {klineOption ? (
               <div
                 style={{
                   border: '1px solid var(--border-subtle)',
@@ -480,7 +484,9 @@ export default function AnalysisDrawer() {
                     justifyContent: 'space-between',
                   }}
                 >
-                  <span style={{ fontSize: 13, fontWeight: 600 }}>前复权日 K 线与量能结构</span>
+                  <span style={{ fontSize: 13, fontWeight: 600 }}>
+                    {analysis.kline_adjust === 'raw' ? '未复权日 K 线与量能结构（前复权暂缺）' : '前复权日 K 线与量能结构'}
+                  </span>
                   <Segmented
                     size="small"
                     value={klineDays}
@@ -492,8 +498,17 @@ export default function AnalysisDrawer() {
                     ]}
                   />
                 </div>
-                <ReactECharts option={klineOption} style={{ height: 320 }} notMerge />
+                <Suspense fallback={<div style={{ height: 320 }} />}>
+                  <ReactECharts option={klineOption} style={{ height: 320 }} notMerge />
+                </Suspense>
               </div>
+            ) : (
+              <Alert
+                type="warning"
+                showIcon
+                message="历史 K 线数据暂缺"
+                description="未能获取该标的的历史日 K 线数据，均线图、趋势评分及仓位建议暂不可用。"
+              />
             )}
 
             {/* 量化评分与仓位模型横条 */}
@@ -510,8 +525,12 @@ export default function AnalysisDrawer() {
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>多因子综合评分</span>
                     <span className="num-mono" style={{ fontSize: 20, fontWeight: 700, color: 'var(--brand-primary)' }}>
-                      {analysis.score}{' '}
-                      <span style={{ fontSize: 12, fontWeight: 400, color: 'var(--text-muted)' }}>/ 100</span>
+                      {analysis.score != null ? (
+                        <>
+                          {analysis.score}{' '}
+                          <span style={{ fontSize: 12, fontWeight: 400, color: 'var(--text-muted)' }}>/ 100</span>
+                        </>
+                      ) : '--'}
                     </span>
                   </div>
                   <div
@@ -525,7 +544,7 @@ export default function AnalysisDrawer() {
                   >
                     <div
                       style={{
-                        width: `${analysis.score}%`,
+                        width: `${analysis.score ?? 0}%`,
                         height: '100%',
                         borderRadius: 999,
                         background:
@@ -546,7 +565,7 @@ export default function AnalysisDrawer() {
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>模型建议仓位上限</span>
                     <span className="num-mono" style={{ fontSize: 20, fontWeight: 700 }}>
-                      {analysis.position}%
+                      {analysis.position != null ? `${analysis.position}%` : '--'}
                     </span>
                   </div>
                   <div
@@ -560,7 +579,7 @@ export default function AnalysisDrawer() {
                   >
                     <div
                       style={{
-                        width: `${analysis.position}%`,
+                        width: `${analysis.position ?? 0}%`,
                         height: '100%',
                         borderRadius: 999,
                         background: '#10b981',
@@ -637,6 +656,14 @@ export default function AnalysisDrawer() {
         {/* ==================== 基金深度分析视图 ==================== */}
         {analysis?._type === 'fund' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+            {analysis.data_status === 'unavailable' && (
+              <Alert
+                type="warning"
+                showIcon
+                message="基金净值与历史数据暂缺"
+                description={analysis.suggestion || '暂无法获取该基金的行情与历史净值数据。'}
+              />
+            )}
             <div
               style={{
                 display: 'flex',
@@ -648,22 +675,28 @@ export default function AnalysisDrawer() {
             >
               <div style={{ display: 'flex', alignItems: 'baseline', gap: 12 }}>
                 <span
-                  className={`num-mono ${(analysis.fund?.est_change_pct || 0) >= 0 ? 'text-up' : 'text-down'}`}
+                  className={`num-mono ${analysis.fund?.est_change_pct != null ? (analysis.fund.est_change_pct >= 0 ? 'text-up' : 'text-down') : ''}`}
                   style={{ fontSize: 30, fontWeight: 700, lineHeight: 1 }}
                 >
-                  {(analysis.fund?.est_nav || analysis.fund?.nav || 0).toFixed(4)}
+                  {analysis.fund?.nav != null
+                    ? Number(analysis.fund.nav).toFixed(4)
+                    : analysis.fund?.est_nav != null
+                      ? Number(analysis.fund.est_nav).toFixed(4)
+                      : '--'}
                 </span>
                 <ChangePill value={analysis.fund?.est_change_pct} />
               </div>
               <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                估值时间：{analysis.fund?.est_time || analysis.fund?.nav_date || '--'}
+                净值日期：{analysis.fund?.nav_date || analysis.fund?.est_time || '--'}
               </span>
             </div>
 
             <div className="quote-spec-grid">
               <div className="quote-spec-item">
                 <span className="quote-spec-label">最新确认净值</span>
-                <span className="quote-spec-val num-mono">{analysis.fund?.nav?.toFixed(4) || '--'}</span>
+                <span className="quote-spec-val num-mono">
+                  {analysis.fund?.nav != null ? Number(analysis.fund.nav).toFixed(4) : '--'}
+                </span>
               </div>
               <div className="quote-spec-item">
                 <span className="quote-spec-label">净值日期</span>
@@ -671,30 +704,34 @@ export default function AnalysisDrawer() {
               </div>
               <div className="quote-spec-item">
                 <span className="quote-spec-label">5 日均价</span>
-                <span className="quote-spec-val num-mono">{analysis.avg_nav_5d?.toFixed(4) || '--'}</span>
+                <span className="quote-spec-val num-mono">
+                  {analysis.avg_nav_5d != null ? Number(analysis.avg_nav_5d).toFixed(4) : '--'}
+                </span>
               </div>
               <div className="quote-spec-item">
                 <span className="quote-spec-label">综合评级分</span>
                 <span className="quote-spec-val num-mono" style={{ color: 'var(--brand-primary)' }}>
-                  {analysis.score} / 10
+                  {analysis.score != null ? `${analysis.score} / 10` : '--'}
                 </span>
               </div>
             </div>
 
-            <div
-              style={{
-                padding: '13px 16px',
-                borderRadius: 10,
-                background: 'var(--brand-soft)',
-                borderLeft: '3px solid var(--brand-primary)',
-                fontSize: 13.5,
-              }}
-            >
-              <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-primary)', marginBottom: 4 }}>
-                定投与波段建议
+            {analysis.data_status !== 'unavailable' && (
+              <div
+                style={{
+                  padding: '13px 16px',
+                  borderRadius: 10,
+                  background: 'var(--brand-soft)',
+                  borderLeft: '3px solid var(--brand-primary)',
+                  fontSize: 13.5,
+                }}
+              >
+                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-primary)', marginBottom: 4 }}>
+                  定投与波段建议
+                </div>
+                <div>{analysis.suggestion}</div>
               </div>
-              <div>{analysis.suggestion}</div>
-            </div>
+            )}
 
             {fundChartOption && (
               <div
@@ -708,7 +745,9 @@ export default function AnalysisDrawer() {
                 <div style={{ padding: '0 8px 4px', fontSize: 13, fontWeight: 600 }}>
                   单位净值走势与 5 日均线（近 20 期）
                 </div>
-                <ReactECharts option={fundChartOption} style={{ height: 230 }} notMerge />
+                <Suspense fallback={<div style={{ height: 230 }} />}>
+                  <ReactECharts option={fundChartOption} style={{ height: 230 }} notMerge />
+                </Suspense>
               </div>
             )}
 
@@ -734,7 +773,7 @@ export default function AnalysisDrawer() {
                       title: '累计净值',
                       dataIndex: 'acc_nav',
                       align: 'right',
-                      render: (v) => <span className="num-mono">{Number(v).toFixed(4)}</span>,
+                      render: (v) => <span className="num-mono">{v != null ? Number(v).toFixed(4) : '--'}</span>,
                     },
                     {
                       title: '日涨跌幅',

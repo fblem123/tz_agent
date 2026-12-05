@@ -8,6 +8,8 @@ x-market-env: &market-env
   MARKET_COORDINATION_REDIS_URL: redis://market-queue:6379/0
   CELERY_BROKER_URL: redis://market-queue:6379/1
   MARKET_STOCK_REFRESH_SECONDS: ${MARKET_STOCK_REFRESH_SECONDS:-60}
+  EASTMONEY_SEARCH_TOKEN: ${EASTMONEY_SEARCH_TOKEN:-}
+  EASTMONEY_CLIST_UT: ${EASTMONEY_CLIST_UT:-}
 services:
   market-service:
     image: ${MARKET_SERVICE_IMAGE:?Set immutable market service image}

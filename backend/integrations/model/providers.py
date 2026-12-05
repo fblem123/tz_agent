@@ -1,4 +1,4 @@
-"""Configured adapters for Chat Completions and native Ollama chat."""
+"""Configured adapters for Chat Completions, Responses API, and native Ollama chat."""
 import asyncio
 import json
 import logging
@@ -12,9 +12,28 @@ from shared.generation import (
     GenerationRequest, ModelCapabilities, ModelError, ModelNotConnected, ModelRateLimit, ModelTimeout, Output,
 )
 
-PROVIDERS = {"openai_chat", "deepseek_chat", "ollama"}
+PROVIDERS = {"openai_chat", "openai_responses", "deepseek_chat", "ollama"}
+REASONING_EFFORTS = {"none", "minimal", "low", "medium", "high"}
 logger = logging.getLogger(__name__)
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def _strict_json_schema(schema):
+    """Ensure every object node meets OpenAI strict json_schema rules."""
+    if not isinstance(schema, dict):
+        return schema
+    node = {key: _strict_json_schema(value) for key, value in schema.items()}
+    if isinstance(node.get("properties"), dict):
+        node.setdefault("additionalProperties", False)
+        node["required"] = list(node["properties"].keys())
+    for key in ("anyOf", "oneOf", "allOf"):
+        if isinstance(node.get(key), list):
+            node[key] = [_strict_json_schema(item) for item in node[key]]
+    if isinstance(node.get("items"), dict):
+        node["items"] = _strict_json_schema(node["items"])
+    if isinstance(node.get("$defs"), dict):
+        node["$defs"] = {name: _strict_json_schema(defn) for name, defn in node["$defs"].items()}
+    return node
 
 
 @dataclass(frozen=True, repr=False)
@@ -26,6 +45,7 @@ class ModelConfig:
     timeout: int
     retries: int
     concurrency: int
+    reasoning_effort: str = ""
 
     @classmethod
     def load(cls):
@@ -40,28 +60,43 @@ class ModelConfig:
             )
         except ValueError:
             raise ValueError("AI_MODEL_URL 不是有效的模型接口地址。") from None
-        provider = raw_provider or ("deepseek_chat" if endpoint.hostname == "api.deepseek.com" else "openai_chat")
+        clean_path = endpoint.path.rstrip("/")
+        if raw_provider:
+            provider = raw_provider
+        elif clean_path.endswith("/responses"):
+            provider = "openai_responses"
+        elif endpoint.hostname == "api.deepseek.com":
+            provider = "deepseek_chat"
+        else:
+            provider = "openai_chat"
         if provider not in PROVIDERS:
-            raise ValueError("AI_MODEL_PROVIDER 须为 openai_chat、deepseek_chat 或 ollama。")
+            raise ValueError("AI_MODEL_PROVIDER 须为 openai_chat、openai_responses、deepseek_chat 或 ollama。")
         if not name:
             raise ValueError("模型配置缺少 AI_MODEL_NAME。")
         local = endpoint.hostname in LOCAL_HOSTS
         if not valid_address or (endpoint.scheme != "https" and not (endpoint.scheme == "http" and local)):
             raise ValueError("AI_MODEL_URL 须为 HTTPS 地址或本机回环 HTTP 地址。")
-        suffix = {"ollama": "/api/chat", "deepseek_chat": "/chat/completions"}.get(provider)
-        if suffix and not endpoint.path.endswith(suffix):
+        suffix = {
+            "ollama": "/api/chat",
+            "deepseek_chat": "/chat/completions",
+            "openai_responses": "/responses",
+        }.get(provider)
+        if suffix and not clean_path.endswith(suffix):
             raise ValueError(f"AI_MODEL_URL 须包含 {suffix}。")
-        if not endpoint.path.strip("/"):
+        if not clean_path.strip("/"):
             raise ValueError("AI_MODEL_URL 须包含完整的 POST 路径。")
         if not key and not (provider == "ollama" and local):
             raise ValueError("模型配置缺少 AI_MODEL_API_KEY。")
+        reasoning_effort = os.getenv("AI_MODEL_REASONING_EFFORT", "").strip().lower()
+        if reasoning_effort and reasoning_effort not in REASONING_EFFORTS:
+            raise ValueError("AI_MODEL_REASONING_EFFORT 须为 none、minimal、low、medium 或 high。")
         values = []
         for field, default, low, high in (("TIMEOUT", "10", 1, 30), ("RETRIES", "1", 0, 2), ("CONCURRENCY", "2", 1, 16)):
             value = os.getenv(f"AI_MODEL_{field}", default)
             if not value.isascii() or not value.isdecimal() or len(value) > 4 or not low <= int(value) <= high:
                 raise ValueError(f"AI_MODEL_{field} 须为 {low} 至 {high} 的整数。")
             values.append(int(value))
-        return cls(provider, url, name, key, *values)
+        return cls(provider, url, name, key, *values, reasoning_effort=reasoning_effort)
 
 
 class ChatAdapter:
@@ -152,7 +187,63 @@ class OllamaAdapter(ChatAdapter):
         return {"usage": {"prompt_tokens": incoming, "completion_tokens": outgoing, "total_tokens": total}}
 
 
-ADAPTERS = {"openai_chat": ChatAdapter, "deepseek_chat": DeepSeekAdapter, "ollama": OllamaAdapter}
+class ResponsesAdapter(ChatAdapter):
+    def payload(self, request):
+        payload = {
+            "model": self.config.name,
+            "input": request.text,
+            "store": False,
+            "max_output_tokens": request.max_output_tokens,
+            "text": {
+                "format": {
+                    "type": "json_schema",
+                    "name": request.schema_name,
+                    "strict": True,
+                    "schema": _strict_json_schema(request.schema.model_json_schema()),
+                }
+            },
+        }
+        if request.instructions:
+            payload["instructions"] = request.instructions
+        if self.config.reasoning_effort:
+            payload["reasoning"] = {"effort": self.config.reasoning_effort}
+        return payload
+
+    def content(self, response):
+        if response.get("error"):
+            raise ModelError()
+        status = response.get("status")
+        if status in ("failed", "incomplete", "cancelled") or response.get("incomplete_details"):
+            raise ModelError()
+        output = response.get("output")
+        if isinstance(output, list):
+            chunks = []
+            for item in output:
+                if not isinstance(item, dict) or item.get("type") != "message":
+                    continue
+                if item.get("role", "assistant") != "assistant":
+                    continue
+                for part in item.get("content") or []:
+                    if not isinstance(part, dict):
+                        continue
+                    if part.get("type") == "refusal":
+                        raise ModelError()
+                    if part.get("type") in ("output_text", "text") and isinstance(part.get("text"), str):
+                        chunks.append(part["text"])
+            if chunks:
+                return "".join(chunks)
+        output_text = response.get("output_text")
+        if isinstance(output_text, str) and output_text:
+            return output_text
+        raise ModelError()
+
+
+ADAPTERS = {
+    "openai_chat": ChatAdapter,
+    "openai_responses": ResponsesAdapter,
+    "deepseek_chat": DeepSeekAdapter,
+    "ollama": OllamaAdapter,
+}
 
 
 def configured_generator(http):

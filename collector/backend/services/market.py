@@ -3,6 +3,7 @@
 """
 import asyncio
 import json
+import os
 import re
 from datetime import date, datetime, timedelta
 import math
@@ -190,12 +191,14 @@ async def search_stock(keyword: str) -> List[Dict]:
         return []
     # HTTPS 会被东财按客户端指纹路由到错误的搜索服务，HTTP 明文接口返回正常 JSON
     url = "http://searchapi.eastmoney.com/api/suggest/get"
+    search_token = os.getenv("EASTMONEY_SEARCH_TOKEN", "").strip()
     params = {
         "type": "14",
-        "token": "D43BF722C8E33BDC906FB84D85E326E8",
         "input": kw,
         "count": "12",
     }
+    if search_token:
+        params["token"] = search_token
     try:
         session = await get_http_session()
         async with session.get(
@@ -512,18 +515,20 @@ async def get_eastmoney_stocks(
     if items is None:
         fields = "f2,f3,f5,f6,f8,f9,f10,f12,f14,f20,f23,f37,f62"
         url = "https://push2.eastmoney.com/api/qt/clist/get"
+        clist_ut = os.getenv("EASTMONEY_CLIST_UT", "").strip()
         params = {
             "pn": str(page),
             "pz": str(page_size),
             "po": "1",
             "np": "1",
-            "ut": "bd1d9ddb04089700cf9c27f6f7426281",
             "fltt": "2",
             "invt": "2",
             "fid": "f20",  # 按总市值降序优先覆盖核心标的
             "fs": "m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23",
             "fields": fields,
         }
+        if clist_ut:
+            params["ut"] = clist_ut
         try:
             session = await get_http_session()
             data = None

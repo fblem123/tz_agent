@@ -67,12 +67,14 @@ def remove_watch(item_id: int, db: Session):
 
 async def fund_analysis(code: str):
     """基金深度分析：净值、5日/10日均价、评分、操作建议、资金流向"""
-    return await analyze_fund(normalize_fund_code(code))
+    norm = require_code(AssetType.FUND, code, detail="基金代码无效")
+    return await analyze_fund(norm)
 
 
 async def stock_analysis(code: str, days: int):
     """股票深度分析：行情 + 多周期蜡烛K线(含MA5/10/20与成交量) + 信号指标 + 操作建议"""
-    data = await analyze_stock(normalize_stock_code(code), days=days)
+    norm = require_code(AssetType.STOCK, code, detail="证券代码无效")
+    data = await analyze_stock(norm, days=days)
     if not data:
         raise ApplicationError(404, "无法获取该股票的分析数据")
     return data

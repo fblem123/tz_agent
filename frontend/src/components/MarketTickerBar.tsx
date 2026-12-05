@@ -12,8 +12,9 @@ const FALLBACK_INDICES = [
 ]
 
 export default function MarketTickerBar() {
-  const { quoteRefreshTick, openAnalysis } = useWorkspace()
+  const { quoteRefreshTick, openAnalysis, markQuoteRefreshed } = useWorkspace()
   const [indices, setIndices] = useState<MarketIndex[]>(FALLBACK_INDICES)
+  const [staleError, setStaleError] = useState(false)
 
   const pending = useRef(false)
   const mounted = useRef(false)
@@ -29,15 +30,17 @@ export default function MarketTickerBar() {
         const res = await marketApi.indices()
         if (mounted.current && Array.isArray(res.data) && res.data.length > 0) {
           setIndices(res.data)
+          setStaleError(false)
+          markQuoteRefreshed()
         }
       } catch {
-        // 静默忽略网络异常，保留已有行情
+        if (mounted.current) setStaleError(true)
       } finally {
         pending.current = false
       }
     }
     load()
-  }, [quoteRefreshTick])
+  }, [quoteRefreshTick, markQuoteRefreshed])
 
   return (
     <div className="market-ticker-bar">
@@ -50,14 +53,16 @@ export default function MarketTickerBar() {
             key={idx.code}
             className="ticker-card"
             onClick={() => openAnalysis({ type: 'stock', code: idx.code, name: idx.name })}
-            title="点击查看指数日 K 线走势"
+            title={staleError ? '指数行情刷新失败，当前显示上次缓存' : '点击查看指数日 K 线走势'}
           >
             <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                 <span style={{ fontWeight: 600, fontSize: 13, color: 'var(--text-primary)' }}>
                   {idx.name}
                 </span>
-                {idx.amount != null && idx.amount > 0 && (
+                {staleError ? (
+                  <span style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>更新异常</span>
+                ) : idx.amount != null && idx.amount > 0 && (
                   <span className="num-mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
                     {(idx.amount / 10000).toFixed(0)}亿
                   </span>
@@ -65,7 +70,7 @@ export default function MarketTickerBar() {
               </div>
               <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
                 <span className={`num-mono ${colorCls}`} style={{ fontSize: 15, fontWeight: 700 }}>
-                  {idx.price ? Number(idx.price).toFixed(2) : '--'}
+                  {idx.price != null ? Number(idx.price).toFixed(2) : '--'}
                 </span>
                 {idx.change != null && (
                   <span className={`num-mono ${colorCls}`} style={{ fontSize: 11.5 }}>

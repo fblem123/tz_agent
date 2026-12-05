@@ -7,4 +7,4 @@ redis==5.2.1
 celery[redis]==5.4.0
 kombu==5.5.4
 celery-redbeat==2.2.0
-psycopg[binary]==3.2.6
+psycopg[binary]==3.2.13

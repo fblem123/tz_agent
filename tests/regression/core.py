@@ -261,16 +261,22 @@ class Core(unittest.TestCase):
         universe = [STOCK, {**STOCK, "code": "sh600000", "pe": 99, "roe": 2},
                     {**STOCK, "code": "sz300750", "price": 0, "pe": 999}]
         with patch("features.strategy.service.get_eastmoney_stocks", AsyncMock(return_value=universe)) as east, \
-             patch("features.strategy.service._fetch_pool", AsyncMock(return_value=[STOCK])):
+             patch("features.strategy.service._fetch_pool", AsyncMock(return_value=[STOCK])) as pool:
             result = self.call("GET", "/api/strategy/screen?pe_max=15&pb_max=2&roe_min=10&change_min=1&change_max=10&market_cap_min=200&market_cap_max=400&turnover_min=1&turnover_max=3")
             self.assertEqual([s["code"] for s in result["stocks"]], ["sh600036"])
-            self.assertEqual(result["source"], "eastmoney")
-            recommendations = self.call("GET", "/api/strategy/daily")["recommendations"]
-            self.assertEqual(len(recommendations), 2)
+            self.assertEqual((result["source"], result["universe_size"]), ("eastmoney", 3))
+            daily = self.call("GET", "/api/strategy/daily")
+            recommendations = daily["recommendations"]
+            self.assertEqual((len(recommendations), daily["universe_size"]), (2, 3))
             self.assertGreaterEqual(recommendations[0]["quality_score"], recommendations[1]["quality_score"])
             east.return_value = []
-            fallback = self.call("GET", "/api/strategy/screen?roe_min=90")
-            self.assertEqual((fallback["source"], fallback["total"]), ("tencent_pool", 1))
+            # Fallback rejects ROE filters explicitly instead of silently ignoring roe_min.
+            self.call("GET", "/api/strategy/screen?roe_min=90", 503)
+            fallback = self.call("GET", "/api/strategy/screen?pe_max=15")
+            self.assertEqual((fallback["source"], fallback["total"], fallback["universe_size"]), ("tencent_pool", 1, 1))
+            pool.return_value = []
+            self.call("GET", "/api/strategy/screen?pe_max=15", 503)
+            self.call("GET", "/api/strategy/daily", 503)
         preset = self.call("POST", "/api/strategy/presets", json={"name": "测试策略", "settings": {"pe_max": 12}})
         self.assertEqual(self.call("GET", "/api/strategy/presets")[0]["settings"], {"pe_max": 12})
         self.call("POST", "/api/strategy/presets", 400, json={"name": " ", "settings": {}})
@@ -975,6 +981,108 @@ class Core(unittest.TestCase):
         ):
             with self.assertRaises(IntegrityError), SessionLocal.begin() as db:
                 db.execute(text(statement))
+
+    def test_diagnostics_require_history_and_real_fund_data(self):
+        from integrations.market.stocks import KlineSeries
+
+        with patch("features.market.analysis.fetch_stock", AsyncMock(return_value=STOCK)), \
+             patch("features.market.analysis.get_stock_kline", AsyncMock(return_value=KlineSeries(adjust=None))):
+            missing_kline = asyncio.run(analyze_stock("600036", 60))
+        self.assertEqual(missing_kline["data_status"], "partial")
+        self.assertIn("kline", missing_kline["missing_data"])
+        self.assertIsNone(missing_kline["score"])
+        self.assertIsNone(missing_kline["position"])
+        self.assertIsNone(missing_kline["five_day_flow"])
+        self.assertNotIn("MA20", missing_kline["suggestion"])
+
+        raw_bars = KlineSeries(
+            [{"date": f"2025-01-{i:02}", "open": i, "close": i, "high": i, "low": i, "volume": 100} for i in range(1, 26)],
+            adjust="raw",
+        )
+        with patch("features.market.analysis.fetch_stock", AsyncMock(return_value=STOCK)), \
+             patch("features.market.analysis.get_stock_kline", AsyncMock(return_value=raw_bars)):
+            raw_result = asyncio.run(analyze_stock("600036", 20))
+        self.assertEqual(raw_result["kline_adjust"], "raw")
+        self.assertEqual(raw_result["data_status"], "complete")
+
+        with patch("features.market.analysis.fetch_fund", AsyncMock(return_value=None)), \
+             patch("features.market.analysis.fetch_fund_history", AsyncMock(return_value=[])), \
+             patch("features.market.analysis.fetch_fund_flow", AsyncMock(return_value={})):
+            empty_fund = asyncio.run(analyze_fund("000001"))
+        self.assertEqual(empty_fund["data_status"], "unavailable")
+        self.assertIsNone(empty_fund["score"])
+        self.assertNotIn("耐心持有", empty_fund["suggestion"])
+        self.assertNotIn("盘中", empty_fund["suggestion"])
+
+    def test_fund_history_placeholder_values_do_not_drop_valid_rows(self):
+        from integrations.market import funds as fund_provider
+
+        class FakeResponse:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def text(self, **_kwargs):
+                return 'jQuery({"Data":{"LSJZList":[{"FSRQ":"2026-12-01","DWJZ":"1.2345","LJJZ":"--","JZZZL":"--"},{"FSRQ":"2026-11-30","DWJZ":"1.2000","LJJZ":"1.5000","JZZZL":"1.25"}]}})'
+
+        class FakeSession:
+            def get(self, *_args, **_kwargs):
+                return FakeResponse()
+
+        fund_provider._history_cache._store.clear()
+        with patch.object(fund_provider, "get_http_session", AsyncMock(return_value=FakeSession())):
+            rows = asyncio.run(fund_provider.fetch_fund_history("000001", 2))
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["nav"], 1.2345)
+        self.assertIsNone(rows[0]["acc_nav"])
+        self.assertIsNone(rows[0]["change_pct"])
+        self.assertEqual((rows[1]["nav"], rows[1]["change_pct"]), (1.2, 1.25))
+
+    def test_strategy_vol_ratio_filter_and_validation_endpoints(self):
+        universe = [
+            {**STOCK, "code": "sh600036", "vol_ratio": 1.6},
+            {**STOCK, "code": "sh600000", "vol_ratio": 0.4},
+        ]
+        with patch("features.strategy.service.get_eastmoney_stocks", AsyncMock(return_value=universe)), \
+             patch("features.strategy.service._fetch_pool", AsyncMock(return_value=[])):
+            result = self.call("GET", "/api/strategy/screen?vol_ratio_min=1.2")
+        self.assertEqual([s["code"] for s in result["stocks"]], ["sh600036"])
+        self.call("GET", "/api/transactions?start_date=not-a-date", 422)
+        self.call("GET", "/api/transactions?start_date=2026-12-02&end_date=2026-12-01", 422)
+        self.call("GET", "/api/market/stock/not-a-code", 422)
+        self.call("GET", "/api/market/fund/not-a-code", 422)
+        self.call("GET", "/api/watchlist/stock/not-a-code/analysis", 422)
+        self.call("GET", "/api/watchlist/fund/not-a-code/analysis", 422)
+
+    def test_eastmoney_provider_tokens_read_from_environment(self):
+        from integrations.market import stocks as stock_provider
+
+        captured = []
+
+        class FakeResponse:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def json(self, **_kwargs):
+                return {"QuotationCodeTable": {"Data": []}, "data": {"diff": []}}
+
+        class FakeSession:
+            def get(self, url, **kwargs):
+                captured.append((url, kwargs.get("params", {})))
+                return FakeResponse()
+
+        stock_provider._screen_cache._store.clear()
+        with patch.object(stock_provider, "get_http_session", AsyncMock(return_value=FakeSession())), \
+             patch.dict(os.environ, {"EASTMONEY_SEARCH_TOKEN": "env-search-token", "EASTMONEY_CLIST_UT": "env-clist-ut"}):
+            asyncio.run(stock_provider.search_stock("600036"))
+            asyncio.run(stock_provider.get_eastmoney_stocks(page=1, page_size=10))
+        self.assertEqual(captured[0][1].get("token"), "env-search-token")
+        self.assertEqual(captured[1][1].get("ut"), "env-clist-ut")
 
 
 if __name__ == "__main__":

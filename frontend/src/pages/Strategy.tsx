@@ -31,8 +31,8 @@ import { ChangePill, AssetIdentity } from '../components/Formatters'
 
 const BUILTIN_PRESETS = [
   {
-    key: 'value_dividend',
-    label: '低估蓝筹红利',
+    key: 'value_bluechip',
+    label: '低估蓝筹价值',
     desc: 'PE ≤ 15 · PB ≤ 2 · ROE ≥ 10% · 市值 ≥ 200亿',
     values: { pe_max: 15, pb_max: 2, roe_min: 10, cap_min: 200 },
   },
@@ -45,8 +45,8 @@ const BUILTIN_PRESETS = [
   {
     key: 'momentum_break',
     label: '温和放量走强',
-    desc: '涨幅 1%~5% · 换手率 1.5%~8% · PE ≤ 45',
-    values: { change_min: 1, change_max: 5, turnover_min: 1.5, turnover_max: 8, pe_max: 45 },
+    desc: '涨幅 1%~5% · 换手率 1.5%~8% · 量比 ≥ 1.2 · PE ≤ 45',
+    values: { change_min: 1, change_max: 5, turnover_min: 1.5, turnover_max: 8, vol_ratio_min: 1.2, pe_max: 45 },
   },
   {
     key: 'mid_cap_growth',
@@ -69,6 +69,7 @@ export default function Strategy() {
 
   const [screenResult, setScreenResult] = useState<ScreenStock[]>([])
   const [screenSource, setScreenSource] = useState('')
+  const [screenUniverseSize, setScreenUniverseSize] = useState<number | undefined>(undefined)
   const [screening, setScreening] = useState(false)
   const [activePreset, setActivePreset] = useState('')
 
@@ -103,9 +104,51 @@ export default function Strategy() {
 
   const displayedAlgorithm = algorithm ?? algorithms?.default
 
+  const runScreenWithValues = useCallback(async (values: ScreenSettings, selected = algorithm, silent = false) => {
+    lastScreen.current = values
+    screenRequest.current?.abort()
+    const request = new AbortController()
+    screenRequest.current = request
+    const params: ScreenQuery = { algorithm: selected }
+    if (values.pe_max != null) params.pe_max = values.pe_max
+    if (values.pb_max != null) params.pb_max = values.pb_max
+    if (values.roe_min != null) params.roe_min = values.roe_min
+    if (values.change_min != null) params.change_min = values.change_min
+    if (values.change_max != null) params.change_max = values.change_max
+    if (values.cap_min != null) params.market_cap_min = values.cap_min
+    if (values.cap_max != null) params.market_cap_max = values.cap_max
+    if (values.turnover_min != null) params.turnover_min = values.turnover_min
+    if (values.turnover_max != null) params.turnover_max = values.turnover_max
+    if (values.vol_ratio_min != null) params.vol_ratio_min = values.vol_ratio_min
+
+    if (!silent) setScreening(true)
+    try {
+      const res = await strategyApi.screen(params, request.signal)
+      if (request.signal.aborted) return
+      setScreenResult(res.data.stocks || [])
+      setScreenSource(res.data.source || '')
+      setScreenUniverseSize(res.data.universe_size)
+      if (!silent) message.success(`筛选完成，命中 ${res.data.total} 只标的`)
+    } catch (e) {
+      if (!request.signal.aborted) {
+        if (!silent) {
+          setScreenResult([])
+          setScreenSource('')
+          setScreenUniverseSize(undefined)
+        }
+        message.error('筛选失败: ' + apiErrorMessage(e))
+      }
+    } finally {
+      if (!request.signal.aborted && !silent) setScreening(false)
+    }
+  }, [algorithm])
+
   useEffect(() => {
     void loadDaily(algorithm, refreshTick > 0)
-  }, [algorithm, loadDaily, refreshTick])
+    if (refreshTick > 0 && lastScreen.current) {
+      void runScreenWithValues(lastScreen.current, algorithm, true)
+    }
+  }, [algorithm, loadDaily, refreshTick, runScreenWithValues])
 
   useEffect(() => {
     const request = new AbortController()
@@ -127,36 +170,6 @@ export default function Strategy() {
     loadPresets()
   }, [])
 
-  const runScreenWithValues = async (values: ScreenSettings, selected = algorithm) => {
-    lastScreen.current = values
-    screenRequest.current?.abort()
-    const request = new AbortController()
-    screenRequest.current = request
-    const params: ScreenQuery = { algorithm: selected }
-    if (values.pe_max != null) params.pe_max = values.pe_max
-    if (values.pb_max != null) params.pb_max = values.pb_max
-    if (values.roe_min != null) params.roe_min = values.roe_min
-    if (values.change_min != null) params.change_min = values.change_min
-    if (values.change_max != null) params.change_max = values.change_max
-    if (values.cap_min != null) params.market_cap_min = values.cap_min
-    if (values.cap_max != null) params.market_cap_max = values.cap_max
-    if (values.turnover_min != null) params.turnover_min = values.turnover_min
-    if (values.turnover_max != null) params.turnover_max = values.turnover_max
-
-    setScreening(true)
-    try {
-      const res = await strategyApi.screen(params, request.signal)
-      if (request.signal.aborted) return
-      setScreenResult(res.data.stocks || [])
-      setScreenSource(res.data.source || '')
-      message.success(`筛选完成，命中 ${res.data.total} 只标的`)
-    } catch (e) {
-      if (!request.signal.aborted) message.error('筛选失败: ' + apiErrorMessage(e))
-    } finally {
-      if (!request.signal.aborted) setScreening(false)
-    }
-  }
-
   const changeAlgorithm = (selected: string) => {
     if (selected === displayedAlgorithm) return
     dailyRequest.current?.abort()
@@ -165,6 +178,7 @@ export default function Strategy() {
     setDailyData(null)
     setScreenResult([])
     setScreenSource('')
+    setScreenUniverseSize(undefined)
     if (lastScreen.current) void runScreenWithValues(lastScreen.current, selected)
   }
 
@@ -200,9 +214,13 @@ export default function Strategy() {
 
   const handleDeletePreset = async (e: React.MouseEvent, id: number) => {
     e.stopPropagation()
-    await strategyApi.deletePreset(id)
-    message.success('已删除预设')
-    loadPresets()
+    try {
+      await strategyApi.deletePreset(id)
+      message.success('已删除预设')
+      loadPresets()
+    } catch (err) {
+      message.error(apiErrorMessage(err, '删除预设失败'))
+    }
   }
 
   const handleAddWatch = async (e: React.MouseEvent, record: ScreenStock) => {
@@ -393,15 +411,16 @@ export default function Strategy() {
     },
   ]
 
-  const sourceBadge = (src?: string) => {
+  const sourceBadge = (src?: string, universeSize?: number) => {
     if (!src) return null
+    const scope = universeSize ? ` · 候选池 ${universeSize} 只` : ''
     return src === 'eastmoney' ? (
       <Tag color="processing" style={{ margin: 0 }}>
-        全维实时因子（含 ROE / 主力资金）
+        东财市值前列因子（含 ROE / 主力资金{scope}）
       </Tag>
     ) : (
       <Tag color="default" style={{ margin: 0 }}>
-        核心股票池行情兜底
+        核心股票池行情兜底（不含 ROE{scope}）
       </Tag>
     )
   }
@@ -439,8 +458,8 @@ export default function Strategy() {
             style={{ minWidth: 140 }}
           />
         )}
-        {mode === 'daily' && sourceBadge(dailyData?.source)}
-        {mode === 'screen' && sourceBadge(screenSource)}
+        {mode === 'daily' && sourceBadge(dailyData?.source, dailyData?.universe_size)}
+        {mode === 'screen' && sourceBadge(screenSource, screenUniverseSize)}
       </div>
 
       {/* 每日优选视图 */}
@@ -554,14 +573,20 @@ export default function Strategy() {
                 <Form.Item name="change_max" label="当日涨跌幅上限(%)" style={{ marginBottom: 6 }}>
                   <InputNumber placeholder="如 6" style={{ width: '100%' }} />
                 </Form.Item>
+                <Form.Item name="vol_ratio_min" label="量比下限" style={{ marginBottom: 6 }}>
+                  <InputNumber min={0} step={0.1} placeholder="如 ≥ 1.2" style={{ width: '100%' }} />
+                </Form.Item>
               </div>
 
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 12 }}>
                 <Button
                   onClick={() => {
                     setActivePreset('')
+                    lastScreen.current = undefined
                     form.resetFields()
                     setScreenResult([])
+                    setScreenSource('')
+                    setScreenUniverseSize(undefined)
                   }}
                 >
                   重置条件
